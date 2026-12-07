@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>NIKO CAN Lab — Internal Reverse-Engineering Suite</title>
+  <style>
+    :root {
+      --bg: #080d11;
+      --panel: #10181f;
+      --panel-alt: #15212b;
+      --border: #20313d;
+      --text: #eaf3f7;
+      --muted: #8ea5b5;
+      --accent: #3ce6c2;
+      --accent-dim: rgba(60, 230, 194, 0.14);
+      --amber: #f5b942;
+      --danger: #ff6470;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #112430 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .hidden { display: none !important; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 24px 18px 64px; }
+
+    /* Auth Gate */
+    .gate-wrap {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .gate-card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 32px 28px;
+      text-align: center;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+    }
+    .logo-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      font-size: 1.15rem;
+    }
+    .logo-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 14px var(--accent);
+    }
+    .badge {
+      display: inline-block;
+      background: var(--accent-dim);
+      color: var(--accent);
+      border: 1px solid rgba(60,230,194,0.35);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .badge.amber { background: rgba(245,185,66,0.12); color: var(--amber); border-color: rgba(245,185,66,0.35); }
+    .badge.danger { background: rgba(255,100,112,0.12); color: var(--danger); border-color: rgba(255,100,112,0.35); }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.primary { background: var(--accent); color: #05201a; border-color: var(--accent); }
+    .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+    .btn.ghost { background: transparent; }
+
+    .tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+    .tab-btn {
+      padding: 9px 16px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel); color: var(--muted); font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent-dim); color: var(--accent); border-color: var(--accent); }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    .card h2, .card h3 { margin: 0 0 8px; font-size: 1.08rem; }
+    .muted { color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
+
+    .step-bar {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    .step-pill {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 8px;
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .step-pill.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); font-weight: 700; }
+    .step-pill.done { border-color: rgba(60,230,194,0.45); color: var(--text); }
+
+    input, select, textarea {
+      width: 100%;
+      background: #0a1117;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
+
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .row > * { flex: 1; min-width: 130px; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; margin-top: 10px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+    .byte-pill {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 6px;
+      margin-right: 4px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.8rem;
+      background: #142029;
+      border: 1px solid #243746;
+    }
+    .byte-pill.stable { border-color: rgba(60,230,194,0.5); color: var(--accent); }
+    .byte-pill.counter { opacity: 0.45; border-style: dashed; color: var(--amber); }
+    .byte-pill.checksum { opacity: 0.4; color: var(--danger); }
+
+    .progress-track {
+      height: 8px; border-radius: 99px; background: #0b141b;
+      overflow: hidden; margin: 12px 0; border: 1px solid var(--border);
+    }
+    .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+
+    .cand-card {
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-top: 10px;
+      cursor: pointer;
+    }
+    .cand-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    pre {
+      background: #070c10;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      color: #c9e6f0;
+    }
+    @media (max-width: 680px) {
+      .step-bar { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <!-- OWNER / TEAM ACCESS GATE -->
+  <div id="gate" class="gate-wrap">
+    <div class="gate-card">
+      <div class="logo-mark" style="justify-content:center; margin-bottom:10px;">
+        <span class="logo-dot"></span> NIKO CAN LAB
+      </div>
+      <div class="badge" style="margin-bottom:16px;">Internal Sub-Dev Mode • Zero-Token AI</div>
+      <p class="muted">Authorized NIKO team access only. Enter your team passcode to unlock the CAN Reverse-Engineering Wizard.</p>
+      <label for="pinInput" style="text-align:left;">Team Passcode</label>
+      <input id="pinInput" type="password" placeholder="Enter passcode (default: 2026)" autocomplete="off" />
+      <p id="pinErr" class="muted hidden" style="color:var(--danger); margin-top:8px;">Incorrect passcode.</p>
+      <button id="unlockBtn" class="btn primary" style="width:100%; margin-top:14px;">Unlock Lab</button>
+      <p class="muted" style="margin-top:18px; font-size:0.78rem;">
+        Looking for the public app policy? <a href="/privacy-policy.html" style="color:var(--accent);">Privacy Policy</a>
+      </p>
+    </div>
+  </div>
+
+  <!-- MAIN LAB WORKSPACE -->
+  <div id="app" class="container hidden">
+    <header>
+      <div>
+        <div class="logo-mark"><span class="logo-dot"></span> NIKO CAN LAB</div>
+        <div class="muted" style="margin-top:4px;">Zero-Token Bayesian &amp; Regression BMS Reverse-Engineering Suite</div>
+      </div>
+      <div class="row" style="flex:0 0 auto;">
+        <span id="connBadge" class="badge amber">Not Connected</span>
+        <button id="btnConnectBle" class="btn primary">Connect Bridge (BLE)</button>
+        <button id="btnDemoMode" class="btn">Simulator Mode</button>
+        <button id="btnLock" class="btn ghost">Lock</button>
+      </div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="wizard">5-Step Battery Wizard</button>
+      <button class="tab-btn" data-tab="library">Saved Vehicle Datasheets (<span id="libCount">0</span>)</button>
+      <button class="tab-btn" data-tab="import">Manual Serial / Bus-Map Import</button>
+    </div>
+
+    <!-- TAB 1: 5-STEP BATTERY ISOLATION WIZARD -->
+    <div id="tab-wizard">
+      <div class="step-bar">
+        <div class="step-pill active" data-step="1">1. Unplug Battery<br><small>Vehicle Baseline</small></div>
+        <div class="step-pill" data-step="2">2. Plug Battery In<br><small>Isolate BMS IDs</small></div>
+        <div class="step-pill" data-step="3">3. Reading #1<br><small>SOC₁ &amp; Voltage₁</small></div>
+        <div class="step-pill" data-step="4">4. Drive &amp; Read #2<br><small>AI Cross-Match</small></div>
+        <div class="step-pill" data-step="5">5. Datasheet<br><small>Export &amp; Push</small></div>
+      </div>
+
+      <!-- STEP 1 -->
+      <section class="card step-panel" data-step="1">
+        <span class="badge">Step 1 of 5 • Ignore-List Builder</span>
+        <h2 style="margin-top:10px;">Unplug Battery CAN &amp; Capture Vehicle Baseline</h2>
+        <p class="muted">
+          <strong>1.</strong> Unplug the CAN connector from the battery pack.<br />
+          <strong>2.</strong> Switch the vehicle ignition <strong>ON</strong>.<br />
+          <strong>3.</strong> Click <strong>Capture Vehicle Baseline</strong> — the lab records every vehicle-side CAN ID and adds them to the Ignore List.
+        </p>
+        <div class="row" style="max-width:520px;">
+          <div>
+            <label>Vehicle Name / Model</label>
+            <input id="vehicleName" placeholder="e.g. Garia Via / CENGO 48V" value="Unknown EV #1" />
+          </div>
+          <div>
+            <label>CAN Baud Rate</label>
+            <select id="baudRate">
+              <option value="250" selected>250 kbps (EV Standard)</option>
+              <option value="500">500 kbps</option>
+              <option value="125">125 kbps</option>
+            </select>
+          </div>
+        </div>
+        <div class="progress-track"><div id="prog1" class="progress-fill"></div></div>
+        <div class="row" style="margin-top:10px;">
+          <button id="btnCapStep1" class="btn primary">Capture Vehicle Baseline (3.5s)</button>
+          <button id="btnSkipStep1" class="btn">Skip (Vehicle Won't Wake Unplugged)</button>
+        </div>
+        <div id="step1Out" class="muted" style="margin-top:12px;"></div>
+      </section>
+
+      <!-- STEP 2 -->
+      <section class="card step-panel hidden" data-step="2">
+        <span class="badge">Step 2 of 5 • Battery BMS Isolation</span>
+        <h2 style="margin-top:10px;">Reconnect Battery CAN &amp; Isolate Battery IDs</h2>
+        <p class="muted">
+          <strong>1.</strong> Switch ignition OFF, reconnect the CAN plug to the battery, then switch ignition <strong>back ON</strong>.<br />
+          <strong>2.</strong> Click <strong>Capture Battery IDs</strong> — all Vehicle Ignore-List IDs are subtracted automatically so only Battery BMS IDs remain!
+        </p>
+        <div class="progress-track"><div id="prog2" class="progress-fill"></div></div>
+        <div class="row">
+          <button id="btnCapStep2" class="btn primary">Capture &amp; Isolate Battery IDs (3.5s)</button>
+          <button id="btnGoStep3" class="btn" disabled>Continue to Reading #1 →</button>
+        </div>
+        <div id="step2Out" style="margin-top:14px;"></div>
+      </section>
+
+      <!-- STEP 3 -->
+      <section class="card step-panel hidden" data-step="3">
+        <span class="badge">Step 3 of 5 • Snapshot #1 + Zero-Token AI Scan</span>
+        <h2 style="margin-top:10px;">Enter Current Battery Percentage (SOC₁)</h2>
+        <p class="muted">
+          Read the battery percentage from the vehicle's existing screen/charger (and optional pack voltage from a multimeter).
+          Our zero-token AI brain scans every byte &amp; 16-bit pair inside the isolated Battery IDs while auto-rejecting rolling counters and CRCs.
+        </p>
+        <div class="row">
+          <div>
+            <label>Observed Battery SOC₁ (%)</label>
+            <input id="soc1" type="number" min="0" max="100" step="0.5" value="82" />
+          </div>
+          <div>
+            <label>SOC Margin (± %)</label>
+            <input id="socTol" type="number" min="0.5" max="10" step="0.5" value="2" />
+          </div>
+          <div>
+            <label>Optional Pack Voltage V₁ (V)</label>
+            <input id="volt1" type="number" min="0" max="900" step="0.1" value="53.4" placeholder="Leave blank to skip" />
+          </div>
+          <div>
+            <label>Voltage Margin (± V)</label>
+            <input id="voltTol" type="number" min="0.1" max="5" step="0.1" value="0.5" />
+          </div>
+        </div>
+        <div class="progress-track"><div id="prog3" class="progress-fill"></div></div>
+        <div class="row">
+          <button id="btnCapStep3" class="btn primary">Capture Snapshot #1 &amp; Run AI Scan</button>
+          <button id="btnGoStep4" class="btn" disabled>Continue to Drive &amp; Reading #2 →</button>
+        </div>
+        <div id="step3Out" style="margin-top:14px;"></div>
+      </section>
+
+      <!-- STEP 4 -->
+      <section class="card step-panel hidden" data-step="4">
+        <span class="badge">Step 4 of 5 • Drive/Drain Differential Verification</span>
+        <h2 style="margin-top:10px;">Drive or Charge Until SOC Changes, Then Capture Reading #2</h2>
+        <p class="muted">
+          Drive the vehicle (or charge it) until the battery percentage shifts by at least <strong>2–5%</strong>.
+          Enter the new reading below — the AI brain cross-intersects Snapshot #1 vs. Snapshot #2 to eliminate false matches and lock onto the exact CAN ID, byte offset, endianness, and scaling!
+        </p>
+        <div class="row">
+          <div>
+            <label>New Battery SOC₂ (%)</label>
+            <input id="soc2" type="number" min="0" max="100" step="0.5" value="75" />
+          </div>
+          <div>
+            <label>New Pack Voltage V₂ (V, optional)</label>
+            <input id="volt2" type="number" min="0" max="900" step="0.1" value="52.1" placeholder="Leave blank to skip" />
+          </div>
+        </div>
+        <div class="progress-track"><div id="prog4" class="progress-fill"></div></div>
+        <div class="row">
+          <button id="btnCapStep4" class="btn primary">Capture Snapshot #2 &amp; Pinpoint Exact IDs</button>
+          <button id="btnGoStep5" class="btn" disabled>Review Datasheet &amp; Push to Bridge →</button>
+        </div>
+        <div class="grid" style="margin-top:16px;">
+          <div>
+            <h3>Ranked SOC% Candidates</h3>
+            <div id="socCands" class="muted">Run Snapshot #2 to rank exact matches.</div>
+          </div>
+          <div>
+            <h3>Ranked Pack Voltage Candidates</h3>
+            <div id="voltCands" class="muted">Enter V₁ &amp; V₂ to pinpoint Pack Voltage too.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 5 -->
+      <section class="card step-panel hidden" data-step="5">
+        <span class="badge">Step 5 of 5 • Auto-Generated Datasheet &amp; Bridge Push</span>
+        <h2 style="margin-top:10px;">Reverse-Engineered Vehicle CAN Datasheet</h2>
+        <p class="muted">Confirm your winning SOC% and Voltage signals, save to your team library, download the `.dbc` / JSON datasheet, or push the Translation Matrix live to your NIKO CAN Bridge right now.</p>
+        <div id="summaryBox" class="card" style="background:var(--panel-alt);"></div>
+        <div class="row" style="margin-bottom:14px;">
+          <button id="btnPushBridge" class="btn primary">Push Matrix Live to NIKO Bridge</button>
+          <button id="btnSaveLib" class="btn">Save to Team Library</button>
+          <button id="btnDlJson" class="btn">Download JSON</button>
+          <button id="btnDlDbc" class="btn">Download .DBC</button>
+        </div>
+        <div id="pushStatus" class="muted" style="margin-bottom:10px;"></div>
+        <label>Generated .DBC Datasheet Preview</label>
+        <pre id="dbcPreview"></pre>
+      </section>
+    </div>
+
+    <!-- TAB 2: SAVED VEHICLE LIBRARY -->
+    <div id="tab-library" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <h2 style="margin:0;">Team Reverse-Engineered Vehicle Library</h2>
+          <button id="btnExportAllLib" class="btn" style="flex:0 0 auto;">Export Full Library JSON</button>
+        </div>
+        <p class="muted">Stored locally in your browser (export anytime to share with your team).</p>
+        <div id="libraryList"></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: MANUAL SERIAL BUS-MAP IMPORT -->
+    <div id="tab-import" class="hidden">
+      <div class="card">
+        <h2>Paste USB Serial Bus Map (`M` Command Logs)</h2>
+        <p class="muted">If you captured `[ID] EXT 0x...` logs over USB serial (`COM7`) instead of Web Bluetooth, paste Snapshot #1 and Snapshot #2 below to run the exact same zero-token AI brain offline!</p>
+        <label>Optional Vehicle-Only Baseline Log (Battery Unplugged)</label>
+        <textarea id="impBase" rows="4" class="mono" placeholder="[ID] EXT 0x0CF11E05 dlc=8 cnt=12 data=00 00 01 10 00 20 25 01"></textarea>
+        <div class="grid">
+          <div>
+            <label>Snapshot #1 Log (at SOC₁)</label>
+            <textarea id="impSnap1" rows="5" class="mono" placeholder="Paste COM7 'M' output at SOC₁..."></textarea>
+            <div class="row">
+              <div><label>SOC₁ (%)</label><input id="impSoc1" type="number" value="80" /></div>
+              <div><label>Voltage₁ (V, opt)</label><input id="impV1" type="number" step="0.1" placeholder="52.8" /></div>
+            </div>
+          </div>
+          <div>
+            <label>Snapshot #2 Log (at SOC₂)</label>
+            <textarea id="impSnap2" rows="5" class="mono" placeholder="Paste COM7 'M' output at SOC₂..."></textarea>
+            <div class="row">
+              <div><label>SOC₂ (%)</label><input id="impSoc2" type="number" value="74" /></div>
+              <div><label>Voltage₂ (V, opt)</label><input id="impV2" type="number" step="0.1" placeholder="51.9" /></div>
+            </div>
+          </div>
+        </div>
+        <button id="btnRunImport" class="btn primary" style="margin-top:14px;">Run Zero-Token AI Analysis on Pasted Logs</button>
+        <div id="impOut" style="margin-top:14px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      analyzeByteBehavior,
+      isolateBatteryIds,
+      inferSignalCandidates,
+      generateDbcText,
+      parseSerialBusMap,
+    } from "./can_ai_engine.js";
+    import { NikoBridgeWebClient } from "./bridge_ble_web.js";
+
+    const PASSCODE_KEY = "niko_lab_passcode_v1";
+    const LIB_KEY = "niko_lab_library_v1";
+    const client = new NikoBridgeWebClient();
+
+    const state = {
+      step: 1,
+      vehicleBaseline: {},
+      batteryConnected: {},
+      isolatedMap: {},
+      snap1Map: null,
+      snap2Map: null,
+      socCandidates: [],
+      voltCandidates: [],
+      selectedSoc: null,
+      selectedVolt: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    // --- Access Gate ---
+    const getPasscode = () => localStorage.getItem(PASSCODE_KEY) || "2026";
+    function unlockIfValid() {
+      if ($("pinInput").value.trim() === getPasscode()) {
+        sessionStorage.setItem("niko_lab_unlocked", "1");
+        $("gate").classList.add("hidden");
+        $("app").classList.remove("hidden");
+        renderLibrary();
+      } else {
+        $("pinErr").classList.remove("hidden");
+      }
+    }
+    if (sessionStorage.getItem("niko_lab_unlocked") === "1") {
+      $("gate").classList.add("hidden");
+      $("app").classList.remove("hidden");
+    }
+    $("unlockBtn").onclick = unlockIfValid;
+    $("pinInput").addEventListener("keydown", (e) => { if (e.key === "Enter") unlockIfValid(); });
+    $("btnLock").onclick = () => {
+      sessionStorage.removeItem("niko_lab_unlocked");
+      $("app").classList.add("hidden");
+      $("gate").classList.remove("hidden");
+      $("pinInput").value = "";
+    };
+
+    // --- Tabs & Step Navigation ---
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const tab = btn.dataset.tab;
+        ["wizard", "library", "import"].forEach((t) => {
+          $("tab-" + t).classList.toggle("hidden", t !== tab);
+        });
+        if (tab === "library") renderLibrary();
+      };
+    });
+
+    function goStep(n) {
+      state.step = n;
+      document.querySelectorAll(".step-panel").forEach((p) => {
+        p.classList.toggle("hidden", Number(p.dataset.step) !== n);
+      });
+      document.querySelectorAll(".step-pill").forEach((p) => {
+        const s = Number(p.dataset.step);
+        p.classList.toggle("active", s === n);
+        p.classList.toggle("done", s < n);
+      });
+      if (n === 5) renderStep5();
+    }
+    document.querySelectorAll(".step-pill").forEach((p) => {
+      p.onclick = () => goStep(Number(p.dataset.step));
+    });
+
+    function updateConnBadge(text, cls = "") {
+      const b = $("connBadge");
+      b.textContent = text;
+      b.className = "badge " + cls;
+    }
+
+    $("btnConnectBle").onclick = async () => {
+      try {
+        updateConnBadge("Connecting BLE…", "amber");
+        const info = await client.connectBle();
+        updateConnBadge(
+          info.rawCanSupported ? `BLE Live: ${info.name}` : `BLE Connected (needs Raw CAN FW)`,
+          info.rawCanSupported ? "" : "amber"
+        );
+      } catch (err) {
+        updateConnBadge("BLE Error", "danger");
+        alert(err.message);
+      }
+    };
+
+    $("btnDemoMode").onclick = () => {
+      client.enableDemoMode();
+      updateConnBadge("Simulator Active (Virtual EV)", "");
+    };
+
+    function renderFrameTable(map, title) {
+      const keys = Object.keys(map);
+      if (!keys.length) return `<p class="muted">No CAN IDs found in ${title}.</p>`;
+      let rows = "";
+      for (const k of keys) {
+        const e = map[k];
+        const stats = analyzeByteBehavior(e.samples, e.dlc);
+        const pills = stats.map((st) =>
+          `<span class="byte-pill ${st.role}" title="Byte ${st.pos}: ${st.role} (entropy ${st.entropy})">${st.median.toString(16).toUpperCase().padStart(2, "0")}</span>`
+        ).join("");
+        rows += `<tr><td class="mono">${k}</td><td>${e.dlc}</td><td>${e.samples.length}</td><td>${pills}</td></tr>`;
+      }
+      return `<table><thead><tr><th>CAN ID</th><th>DLC</th><th>Samples</th><th>Bytes <small>(cyan=stable, dashed=counter, red=CRC)</small></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    // --- Step 1: Vehicle Baseline ---
+    $("btnCapStep1").onclick = async () => {
+      if (!client.isConnected) return alert("Click 'Connect Bridge (BLE)' or 'Simulator Mode' first.");
+      const kbps = Number($("baudRate").value);
+      await client.setBaudRate(kbps);
+      $("prog1").style.width = "0%";
+      const map = await client.captureWindow(3500, { demoBatteryConnected: false }, (p) => {
+        $("prog1").style.width = Math.round(p * 100) + "%";
+      });
+      state.vehicleBaseline = map;
+      const n = Object.keys(map).length;
+      $("step1Out").innerHTML = `<div class="badge" style="margin-bottom:8px;">Locked ${n} Vehicle IDs into Ignore List</div>` + renderFrameTable(map, "baseline");
+      setTimeout(() => goStep(2), 700);
+    };
+    $("btnSkipStep1").onclick = () => {
+      state.vehicleBaseline = {};
+      goStep(2);
+    };
+
+    // --- Step 2: Battery Isolation ---
+    $("btnCapStep2").onclick = async () => {
+      if (!client.isConnected) return alert("Connect Bridge or enable Simulator Mode first.");
+      $("prog2").style.width = "0%";
+      const socVal = Number($("soc1").value) || 82;
+      const vVal = Number($("volt1").value) || 53.4;
+      const map = await client.captureWindow(3500, { demoBatteryConnected: true, demoSoc: socVal, demoVolt: vVal }, (p) => {
+        $("prog2").style.width = Math.round(p * 100) + "%";
+      });
+      state.batteryConnected = map;
+      const iso = isolateBatteryIds(state.vehicleBaseline, map);
+      const batteryCount = Object.keys(iso.batteryOnly).length;
+      state.isolatedMap = batteryCount > 0 ? iso.batteryOnly : { ...iso.batteryOnly, ...iso.sharedChanged };
+      if (Object.keys(state.isolatedMap).length === 0) state.isolatedMap = map;
+
+      $("step2Out").innerHTML =
+        `<div class="badge" style="margin-bottom:8px;">Ignored ${iso.ignoredCount} Vehicle IDs • Isolated ${Object.keys(state.isolatedMap).length} Battery BMS IDs!</div>` +
+        renderFrameTable(state.isolatedMap, "isolated battery");
+      $("btnGoStep3").disabled = false;
+    };
+    $("btnGoStep3").onclick = () => goStep(3);
+
+    // Filter a raw capture down to our isolated battery IDs
+    function filterToIsolated(rawMap) {
+      const allowed = new Set(Object.keys(state.isolatedMap));
+      if (allowed.size === 0) return rawMap;
+      const out = {};
+      for (const [k, v] of Object.entries(rawMap)) {
+        if (allowed.has(k)) out[k] = v;
+      }
+      return Object.keys(out).length ? out : rawMap;
+    }
+
+    function renderCandidates(containerId, list, selected, onSelect, unit) {
+      const el = $(containerId);
+      if (!list.length) {
+        el.innerHTML = `<p class="muted">No matching ${unit} bytes found within tolerance. Try widening the margin slightly or checking baud rate.</p>`;
+        return;
+      }
+      el.innerHTML = list.slice(0, 6).map((c, idx) => {
+        const isSel = selected && selected.key === c.key && selected.byteOffset === c.byteOffset && selected.encodingName === c.encodingName;
+        return `
+          <div class="cand-card ${isSel ? "selected" : ""}" data-idx="${idx}">
+            <div class="row" style="justify-content:space-between;">
+              <strong class="mono">${c.key} • Byte ${c.byteOffset}${c.byteLen === 2 ? `-${c.byteOffset + 1}` : ""} (${c.endian.toUpperCase()})</strong>
+              <span class="badge">${c.confidence}% confidence</span>
+            </div>
+            <div class="muted" style="margin-top:4px;">
+              ${c.encodingName} • Decoded: <strong>${c.decodedPoints.map((v) => v + unit).join(" → ")}</strong><br/>
+              <small>${c.deltaNote} • ${c.idHint}</small>
+            </div>
+          </div>`;
+      }).join("");
+      el.querySelectorAll(".cand-card").forEach((card) => {
+        card.onclick = () => {
+          onSelect(list[Number(card.dataset.idx)]);
+          renderCandidates(containerId, list, list[Number(card.dataset.idx)], onSelect, unit);
+        };
+      });
+    }
+
+    // --- Step 3: Snapshot #1 ---
+    $("btnCapStep3").onclick = async () => {
+      if (!client.isConnected) return alert("Connect Bridge or enable Simulator Mode first.");
+      const soc1 = Number($("soc1").value);
+      const socTol = Number($("socTol").value) || 2;
+      const volt1Raw = $("volt1").value.trim();
+      const volt1 = volt1Raw ? Number(volt1Raw) : null;
+      const voltTol = Number($("voltTol").value) || 0.5;
+
+      $("prog3").style.width = "0%";
+      const raw = await client.captureWindow(3000, { demoBatteryConnected: true, demoSoc: soc1, demoVolt: volt1 || 53.4 }, (p) => {
+        $("prog3").style.width = Math.round(p * 100) + "%";
+      });
+      state.snap1Map = filterToIsolated(raw);
+
+      const socCands = inferSignalCandidates([{ map: state.snap1Map, target: soc1, tolerance: socTol }], "soc");
+      const voltCands = volt1 !== null
+        ? inferSignalCandidates([{ map: state.snap1Map, target: volt1, tolerance: voltTol }], "voltage")
+        : [];
+      state.socCandidates = socCands;
+      state.voltCandidates = voltCands;
+      state.selectedSoc = socCands[0] || null;
+      state.selectedVolt = voltCands[0] || null;
+
+      $("step3Out").innerHTML = `
+        <div class="badge" style="margin-bottom:8px;">Snapshot #1 Complete: ${socCands.length} SOC candidate(s), ${voltCands.length} Voltage candidate(s)</div>
+        <p class="muted">Top preliminary SOC match: <strong class="mono">${socCands[0] ? `${socCands[0].key} Byte ${socCands[0].byteOffset} (${socCands[0].encodingName}, ${socCands[0].confidence}%)` : "None yet"}</strong>. Now drive/drain to Step 4 to confirm with 95%+ certainty!</p>
+      `;
+      $("btnGoStep4").disabled = false;
+    };
+    $("btnGoStep4").onclick = () => goStep(4);
+
+    // --- Step 4: Snapshot #2 + Cross-Match ---
+    $("btnCapStep4").onclick = async () => {
+      if (!client.isConnected) return alert("Connect Bridge or enable Simulator Mode first.");
+      if (!state.snap1Map) return alert("Capture Snapshot #1 first.");
+      const soc1 = Number($("soc1").value);
+      const soc2 = Number($("soc2").value);
+      const socTol = Number($("socTol").value) || 2;
+      const v1 = $("volt1").value.trim() ? Number($("volt1").value) : null;
+      const v2 = $("volt2").value.trim() ? Number($("volt2").value) : null;
+      const vTol = Number($("voltTol").value) || 0.5;
+
+      $("prog4").style.width = "0%";
+      const raw = await client.captureWindow(3000, { demoBatteryConnected: true, demoSoc: soc2, demoVolt: v2 || 52.1 }, (p) => {
+        $("prog4").style.width = Math.round(p * 100) + "%";
+      });
+      state.snap2Map = filterToIsolated(raw);
+
+      state.socCandidates = inferSignalCandidates([
+        { map: state.snap1Map, target: soc1, tolerance: socTol },
+        { map: state.snap2Map, target: soc2, tolerance: socTol },
+      ], "soc");
+
+      state.voltCandidates = (v1 !== null && v2 !== null)
+        ? inferSignalCandidates([
+            { map: state.snap1Map, target: v1, tolerance: vTol },
+            { map: state.snap2Map, target: v2, tolerance: vTol },
+          ], "voltage")
+        : [];
+
+      state.selectedSoc = state.socCandidates[0] || null;
+      state.selectedVolt = state.voltCandidates[0] || null;
+
+      renderCandidates("socCands", state.socCandidates, state.selectedSoc, (c) => { state.selectedSoc = c; }, "%");
+      renderCandidates("voltCands", state.voltCandidates, state.selectedVolt, (c) => { state.selectedVolt = c; }, "V");
+      $("btnGoStep5").disabled = !state.selectedSoc;
+    };
+    $("btnGoStep5").onclick = () => goStep(5);
+
+    // --- Step 5: Datasheet & Bridge Push ---
+    function buildDatasheetObject() {
+      return {
+        vehicleName: $("vehicleName").value.trim() || "Unknown EV",
+        baudKbps: Number($("baudRate").value),
+        createdAt: new Date().toISOString(),
+        soc: state.selectedSoc,
+        voltage: state.selectedVolt,
+      };
+    }
+
+    function renderStep5() {
+      const ds = buildDatasheetObject();
+      $("summaryBox").innerHTML = `
+        <div class="row">
+          <div>
+            <strong>Vehicle:</strong> ${ds.vehicleName} (${ds.baudKbps} kbps)<br/>
+            <strong>SOC% Signal:</strong> <span class="mono">${ds.soc ? `${ds.soc.key} • Byte ${ds.soc.byteOffset} (${ds.soc.encodingName}) — ${ds.soc.confidence}%` : "None selected"}</span><br/>
+            <strong>Voltage Signal:</strong> <span class="mono">${ds.voltage ? `${ds.voltage.key} • Bytes ${ds.voltage.byteOffset}-${ds.voltage.byteOffset + ds.voltage.byteLen - 1} (${ds.voltage.encodingName}) — ${ds.voltage.confidence}%` : "Not mapped"}</span>
+          </div>
+        </div>
+      `;
+      $("dbcPreview").textContent = generateDbcText(ds.vehicleName, ds.baudKbps, ds.soc, ds.voltage);
+    }
+
+    $("btnPushBridge").onclick = async () => {
+      if (!state.selectedSoc) return alert("Select a winning SOC signal first.");
+      try {
+        $("pushStatus").textContent = "Pushing Translation Matrix to NIKO CAN Bridge…";
+        const res = await client.pushMatrixRules(state.selectedSoc, state.selectedVolt);
+        $("pushStatus").innerHTML = `<span class="badge">${res.demo ? "Simulator OK" : "Pushed LIVE to ESP32 Bridge!"} (${res.ruleCount} rules saved to NVS)</span>`;
+      } catch (err) {
+        $("pushStatus").innerHTML = `<span class="badge danger">${err.message}</span>`;
+      }
+    };
+
+    function downloadFile(name, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+    }
+
+    $("btnDlJson").onclick = () => {
+      const ds = buildDatasheetObject();
+      downloadFile(`${ds.vehicleName.replace(/\W+/g, "_")}_niko_datasheet.json`, JSON.stringify(ds, null, 2), "application/json");
+    };
+    $("btnDlDbc").onclick = () => {
+      const ds = buildDatasheetObject();
+      downloadFile(`${ds.vehicleName.replace(/\W+/g, "_")}.dbc`, generateDbcText(ds.vehicleName, ds.baudKbps, ds.soc, ds.voltage), "text/plain");
+    };
+
+    // --- Library ---
+    const loadLib = () => JSON.parse(localStorage.getItem(LIB_KEY) || "[]");
+    const saveLib = (arr) => localStorage.setItem(LIB_KEY, JSON.stringify(arr));
+
+    $("btnSaveLib").onclick = () => {
+      const lib = loadLib();
+      lib.unshift(buildDatasheetObject());
+      saveLib(lib);
+      renderLibrary();
+      $("pushStatus").innerHTML = `<span class="badge">Saved to Team Library (${lib.length} vehicles)!</span>`;
+    };
+
+    function renderLibrary() {
+      const lib = loadLib();
+      $("libCount").textContent = String(lib.length);
+      if (!lib.length) {
+        $("libraryList").innerHTML = `<p class="muted">No reverse-engineered vehicles saved yet. Complete the 5-step wizard to save your first datasheet.</p>`;
+        return;
+      }
+      $("libraryList").innerHTML = lib.map((item, i) => `
+        <div class="cand-card">
+          <div class="row" style="justify-content:space-between;">
+            <strong>${item.vehicleName} (${item.baudKbps} kbps)</strong>
+            <span class="muted">${new Date(item.createdAt).toLocaleDateString()}</span>
+          </div>
+          <div class="muted mono" style="margin-top:6px;">
+            SOC: ${item.soc ? `${item.soc.key} B${item.soc.byteOffset} (${item.soc.encodingName})` : "—"} |
+            V: ${item.voltage ? `${item.voltage.key} B${item.voltage.byteOffset} (${item.voltage.encodingName})` : "—"}
+          </div>
+        </div>
+      `).join("");
+    }
+    $("btnExportAllLib").onclick = () => {
+      downloadFile("niko_vehicle_library.json", JSON.stringify(loadLib(), null, 2), "application/json");
+    };
+
+    // --- Manual Serial Import ---
+    $("btnRunImport").onclick = () => {
+      const base = parseSerialBusMap($("impBase").value);
+      const s1Raw = parseSerialBusMap($("impSnap1").value);
+      const s2Raw = parseSerialBusMap($("impSnap2").value);
+      const iso1 = Object.keys(base).length ? isolateBatteryIds(base, s1Raw).batteryOnly : s1Raw;
+      const iso2 = Object.keys(base).length ? isolateBatteryIds(base, s2Raw).batteryOnly : s2Raw;
+
+      const socCands = inferSignalCandidates([
+        { map: iso1, target: Number($("impSoc1").value), tolerance: 2 },
+        { map: iso2, target: Number($("impSoc2").value), tolerance: 2 },
+      ], "soc");
+      const v1 = $("impV1").value.trim() ? Number($("impV1").value) : null;
+      const v2 = $("impV2").value.trim() ? Number($("impV2").value) : null;
+      const voltCands = (v1 !== null && v2 !== null)
+        ? inferSignalCandidates([
+            { map: iso1, target: v1, tolerance: 0.5 },
+            { map: iso2, target: v2, tolerance: 0.5 },
+          ], "voltage")
+        : [];
+
+      $("impOut").innerHTML = `
+        <h3>Top SOC% Matches</h3>
+        <pre>${JSON.stringify(socCands.slice(0, 4), null, 2)}</pre>
+        ${voltCands.length ? `<h3>Top Voltage Matches</h3><pre>${JSON.stringify(voltCands.slice(0, 4), null, 2)}</pre>` : ""}
+      `;
+    };
+
+    renderLibrary();
+  </script>
+</body>
+</html>
