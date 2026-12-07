@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: niko-lab-server
+    runtime: python
+    region: frankfurt
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: NIKO_LAB_PASSCODE
+        value: "2026"
