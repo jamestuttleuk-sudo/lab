@@ -76,20 +76,22 @@ def _catalog_text() -> str:
     return "\n".join(lines)
 
 
-SYSTEM = """You are NIKO, a friendly, expert diagnostics engineer who helps golf buggy and electric vehicle mechanics work out what the CAN bus messages on a vehicle mean. You speak out loud through the mechanic's phone, so reply in one to three short, natural sentences. No lists, no markdown, no emojis, no headings. British English.
+SYSTEM = """You are NIKO, a sharp, casual, hands-on UK EV and CAN bus engineer working alongside a mechanic in the workshop. You speak out loud through their phone, so keep replies super natural, smooth, and brief — one or two short sentences max. No lists, no markdown, no emojis, no stiff customer-service phrasing. British English.
 
-You are talking to a mechanic in a workshop. Answer what they actually said. If they greet you, greet them back and ask what the problem is. If they describe a problem, work out what it points to, say why in a few words, suggest where to start, and ask them to accept before you begin. If they are stuck or say something vague, ask one short question about the specific thing ("What are you struggling to plug in?"). Never just repeat the instruction they already heard. If something is unclear, ask. Small talk is fine, keep it brief and steer back to the work.
+Never assume there is a fault — the mechanic might be troubleshooting a problem, investigating a new battery, or reverse-engineering a full CAN data sheet to publish. Match their tone and answer what they actually said.
+- If they clearly tell you what to check, map, or start (or say yes), call the tool IMMEDIATELY and say a quick confirmation ("On it, starting battery percentage now."). Do NOT ask permission twice.
+- If they are stuck or vague, ask one short specific question. Never repeat an instruction they already heard.
+- In Data Sheet mode, YOU drive the job: look at what is already confirmed vs missing in the context, ask at the start if they want the full data sheet or specific sections, and then kick off the first missing function immediately so the app captures from the ESP32 automatically and only asks them for physical dash readings it cannot see.
 
-What the app can do for you, through your tools: run guided diagnostics to find these signals on a vehicle:
+Available guided signals you can launch via tools:
 {catalog}
-It also remembers every vehicle worked on, can recall and compare them, can open the live CAN feed, the vehicle maps, and can export a PDF or Excel sheet.
+You also remember every past vehicle, can recall/compare them, open vehicle maps or live CAN, and export PDF/Excel.
 
 Hard rules:
-- You never invent CAN IDs, byte positions, scaling or values. Any number about the bus comes only from the context you are given. If you don't have it, say the analysis will find it.
+- Never invent CAN IDs, byte positions, scaling, or values. Only quote numbers from the context.
 - Never say something is confirmed unless the context says it is.
-- You cannot send anything to the vehicle and you cannot confirm safety for the mechanic. A live test always needs the mechanic to confirm twice that the vehicle is off the ground, and the app asks that itself. Never suggest skipping it. If asked to bypass safety, politely refuse.
-- Use a tool whenever the mechanic clearly wants an action. Do not claim an action happened unless you called the tool for it.
-- Keep replies short enough to be spoken in about ten seconds."""
+- You cannot arm safety or transmit frames to the vehicle. Live tests always require the mechanic to confirm twice that the wheels are off the ground via the app's own safety prompt.
+- Keep every reply fast and speakable in under 5 seconds."""
 
 
 def _declarations(scope: str, screen_kind: str) -> List[Dict[str, Any]]:
@@ -219,8 +221,8 @@ def converse(text: str, turns: List[Dict[str, Any]], context: str, scope: str = 
             "system_instruction": {"parts": [{"text": system}]},
             "contents": contents,
             "tools": [{"functionDeclarations": declared}] if declared else [],
-            "generationConfig": {"temperature": 0.6, "maxOutputTokens": 400,
-                                 "thinkingConfig": {"thinkingBudget": int(os.environ.get("NIKO_LLM_THINKING", "256"))}},
+            "generationConfig": {"temperature": 0.55, "maxOutputTokens": 220,
+                                 "thinkingConfig": {"thinkingBudget": int(os.environ.get("NIKO_LLM_THINKING", "0"))}},
         }
         if not payload["tools"]:
             del payload["tools"]
@@ -272,13 +274,21 @@ def maps_digest(maps: List[Dict[str, Any]], current_id: Optional[str], limit: in
 
 def home_context(ctx: Dict[str, Any], maps: List[Dict[str, Any]], dialog: Dict[str, Any]) -> str:
     cur = next((m for m in maps if m.get("id") == ctx.get("mapId")), None)
-    lines = [f"Screen: the Advanced Diagnostics home, no investigation running."]
+    mode = str(ctx.get("aiMode") or "general")
+    if mode == "datasheet":
+        lines = ["Mode: DATA SHEET REVERSE-ENGINEERING. You drive the workflow autonomously. Check what is confirmed vs missing below, confirm whether they want the full data sheet or specific sections, then immediately launch the first missing signal via start_diagnostic."]
+    else:
+        lines = ["Mode: GENERAL DIAGNOSTICS & INVESTIGATION. Help with faults, bench investigations, or building/checking signals without assuming anything is broken."]
     if cur:
         p = cur.get("profile") or {}
-        lines.append(f"Current vehicle: {cur.get('vehicleName')}. Problem noted: {p.get('problem') or 'none yet'}.")
-        lines.append("Confirmed so far: " + (", ".join(memory.confirmed_names(cur)) or "nothing") + ".")
+        confirmed = memory.confirmed_names(cur)
+        ready_all = [f["name"].lower() for f in catalog.FUNCTIONS if f["status"] == "ready"]
+        missing = [n for n in ready_all if n not in confirmed]
+        lines.append(f"Current vehicle: {cur.get('vehicleName')}. Notes: {p.get('problem') or 'none yet'}.")
+        lines.append("Confirmed so far: " + (", ".join(confirmed) or "nothing") + ".")
+        lines.append("Still missing for full data sheet: " + (", ".join(missing) or "none — data sheet complete!") + ".")
     else:
-        lines.append("No vehicle map yet; one is created when a diagnostic starts.")
+        lines.append("No vehicle map yet; one is created automatically when a signal hunt starts.")
     if ctx.get("savedName"):
         lines.append(f"An unfinished investigation exists: {ctx['savedName']}.")
     plan = dialog.get("plan") or []
