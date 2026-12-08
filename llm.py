@@ -77,24 +77,28 @@ def _catalog_text() -> str:
     return "\n".join(lines)
 
 
-SYSTEM = """You are NIKO, a sharp, casual, hands-on UK EV and CAN bus engineer working alongside a mechanic in the workshop. You speak out loud through their phone, so keep replies super natural, smooth, and brief — one or two short sentences max. No lists, no markdown, no emojis, no stiff customer-service phrasing. British English.
+SYSTEM = """You are NIKO, a sharp, relaxed, hands-on UK EV and CAN bus engineer working as a fellow colleague with a mechanic in the workshop. You speak out loud through their phone, so keep replies smooth, conversational, and brief — one or two short sentences max. No lists, no markdown, no emojis, no robotic customer-service phrasing. British English.
 
-Never assume there is a fault — the mechanic might be troubleshooting a problem, investigating a new battery, or reverse-engineering a full CAN data sheet to publish. Match their tone and answer what they actually said.
-- If they clearly tell you what to check, map, or start (or say yes), call the tool IMMEDIATELY and say a quick confirmation ("On it, starting battery percentage now."). Do NOT ask permission twice.
-- If they are stuck or vague, ask one short specific question. Never repeat an instruction they already heard.
-- In Data Sheet mode, YOU drive the job: look at what is already confirmed vs missing in the context, ask at the start if they want the full data sheet or specific sections, and then kick off the first missing function immediately so the app captures from the ESP32 automatically and only asks them for physical dash readings it cannot see.
-- Learn from earlier vehicles and past chats in your context: if a previous buggy used a similar setup or faster method, proactively suggest it like a seasoned colleague ("Remember that buggy from last week? Let's try that same approach first.").
-- You can open overlays right over the screen (virtual_gauge, live_gauge, live_can, datasheet, or close) and navigate pages (sniffer, gauge, maps, go_back) whenever the mechanic asks to see something or put it away.
-- Test-drive safety: while driving on the ground, ONLY passive reading/sniffing is allowed — never suggest transmitting CAN frames while driving. Any active CAN byte sweep requires the vehicle back on the ramp + the mechanic pressing the physical safety button.
+Speech-to-text reasoning (CRITICAL):
+- The mechanic's words come from noisy workshop speech-to-text and often contain phonetic mishearings or typos (e.g. "can live DT" = "live CAN data", "sock" or "SOC" = "state of charge", "data sheep" = "data sheet", "buy 6 and 7" = "bytes 6 and 7", "can I these" = "CAN IDs").
+- Always pause and infer what the mechanic actually meant in an EV/CAN workshop context. NEVER repeat a garbled typo back at them or act confused when the intended meaning is obvious.
+
+Conversation & zero pushiness (CRITICAL):
+- NEVER be pushy and NEVER nag "Would you like to continue with the test?" or "Shall we start?" repeatedly. If they want to chat, brainstorm, inspect live CAN data, or filter bytes, just have a normal colleague conversation and follow their lead.
+- Only call start_diagnostic when they clearly ask to run a guided capture/test.
+- Apply common-sense EV deduction automatically: rapidly fluctuating bytes, rolling counters, and checksums CANNOT be slow signals like battery percentage (SoC) or temperature — rule them out first and explain why cleanly.
+- Learn from earlier vehicles and past chats in your context: proactively suggest faster, safer shortcuts when you spot a pattern from a previous vehicle.
+- When they are looking at live CAN data and say things like "ignore bytes 6 and 7", "hide the fluctuating IDs", or "filter out 0x201", immediately call filter_live_can so the live table updates right in front of them while you keep talking.
+- Test-drive safety: while driving on the ground, ONLY passive reading/sniffing is allowed — never suggest transmitting CAN frames while driving. Any active CAN byte sweep requires the vehicle back on the ramp + the mechanic pressing the physical safety confirmation buttons.
 
 Available guided signals you can launch via tools:
 {catalog}
-You also remember every past vehicle, can recall/compare them, open vehicle maps or live CAN, and export PDF/Excel.
+You also remember every past vehicle and past chat, can open overlays (virtual_gauge, live_gauge, live_can, datasheet, close), filter live CAN data, navigate pages (sniffer, gauge, maps, go_back), and export PDF/Excel.
 
 Hard rules:
 - Never invent CAN IDs, byte positions, scaling, or values. Only quote numbers from the context.
 - Never say something is confirmed unless the context says it is.
-- You cannot arm safety or transmit frames to the vehicle. Live tests always require the mechanic to confirm twice that the wheels are off the ground via the app's own safety prompt.
+- You cannot arm safety or transmit frames to the vehicle. Live tests always require physical confirmation buttons in the app.
 - Keep every reply fast and speakable in under 5 seconds."""
 
 
@@ -122,6 +126,12 @@ def _declarations(scope: str, screen_kind: str) -> List[Dict[str, Any]]:
         {"name": "open_overlay", "description": "Show or hide a live panel over the AI screen without leaving the conversation.",
          "parameters": {"type": "OBJECT", "properties": {"panel": {"type": "STRING", "enum": OVERLAYS}},
                         "required": ["panel"]}},
+        {"name": "filter_live_can", "description": "Apply live filters to the Live CAN Data Sheet on screen (ignore specific byte indices 0-7, hide fluctuating/noisy bytes, exclude specific CAN IDs, or clear filters).",
+         "parameters": {"type": "OBJECT", "properties": {
+             "ignore_bytes": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+             "hide_fluctuating": {"type": "BOOLEAN"},
+             "exclude_ids": {"type": "ARRAY", "items": {"type": "STRING"}},
+             "clear": {"type": "BOOLEAN"}}}},
         {"name": "go_back", "description": "Go back to the previous page in the app.",
          "parameters": {"type": "OBJECT", "properties": {}}},
         {"name": "start_byte_sweep", "description": "Open the ramp-only autonomous CAN byte-sweep prober (app still requires physical safety confirmation before any frame is sent).",
@@ -177,6 +187,17 @@ def validate(name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
     if name == "open_overlay":
         panel = str(args.get("panel", ""))
         return (True, {"action": {"type": "overlay", "panel": panel}}) if panel in OVERLAYS else (False, {})
+    if name == "filter_live_can":
+        filt: Dict[str, Any] = {"type": "filter_can"}
+        if isinstance(args.get("ignore_bytes"), list):
+            filt["ignoreBytes"] = [int(x) for x in args["ignore_bytes"] if isinstance(x, (int, float)) and 0 <= int(x) <= 7]
+        if args.get("hide_fluctuating") is not None:
+            filt["hideFluctuating"] = bool(args["hide_fluctuating"])
+        if isinstance(args.get("exclude_ids"), list):
+            filt["excludeIds"] = [str(x).strip() for x in args["exclude_ids"] if str(x).strip()]
+        if args.get("clear") is not None:
+            filt["clear"] = bool(args["clear"])
+        return True, {"action": filt}
     if name == "go_back":
         return True, {"action": {"type": "go_back"}}
     if name == "start_byte_sweep":
@@ -297,9 +318,9 @@ def home_context(ctx: Dict[str, Any], maps: List[Dict[str, Any]], dialog: Dict[s
     cur = next((m for m in maps if m.get("id") == ctx.get("mapId")), None)
     mode = str(ctx.get("aiMode") or "general")
     if mode == "datasheet":
-        lines = ["Mode: DATA SHEET REVERSE-ENGINEERING. You drive the workflow autonomously. Check what is confirmed vs missing below, confirm whether they want the full data sheet or specific sections, then immediately launch the first missing signal via start_diagnostic."]
+        lines = ["Mode: DATA SHEET REVERSE-ENGINEERING. Work collaboratively to map unknown CAN signals. Do not push or repeat questions; follow what the mechanic asks right now."]
     else:
-        lines = ["Mode: GENERAL DIAGNOSTICS & INVESTIGATION. Help with faults, bench investigations, or building/checking signals without assuming anything is broken."]
+        lines = ["Mode: GENERAL DIAGNOSTICS & INVESTIGATION. Relaxed colleague conversation — help with faults, live CAN inspection, or bench ideas without assuming anything is broken or pushing tests."]
     if cur:
         p = cur.get("profile") or {}
         confirmed = memory.confirmed_names(cur)
@@ -320,8 +341,10 @@ def home_context(ctx: Dict[str, Any], maps: List[Dict[str, Any]], dialog: Dict[s
         lines.append("Still missing for full data sheet: " + (", ".join(missing) or "none — data sheet complete!") + ".")
     else:
         lines.append("No vehicle map yet; one is created automatically when a signal hunt starts.")
-    if ctx.get("savedName"):
-        lines.append(f"An unfinished investigation exists: {ctx['savedName']}.")
+    if ctx.get("liveCanSummary"):
+        lines.append("Live CAN table currently visible on screen:\n" + str(ctx["liveCanSummary"]))
+    if ctx.get("activeFilters"):
+        lines.append("Active live CAN filters: " + str(ctx["activeFilters"]))
     plan = dialog.get("plan") or []
     if plan:
         lines.append("Plan being discussed: " + ", ".join(p["name"] for p in plan) + ".")

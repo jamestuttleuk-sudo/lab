@@ -220,11 +220,22 @@ class Scored:
 # Location enumeration (shared by every detective)
 # --------------------------------------------------------------------------
 
-def build_locations(snapshots: List[Dict[str, Any]]) -> List[Loc]:
+SLOW_STEADY_MODES = {"soc", "temperature"}
+
+
+def build_locations(
+    snapshots: List[Dict[str, Any]],
+    mode: str = "",
+    exclude_ids: Optional[List[str]] = None,
+    exclude_bytes: Optional[List[int]] = None,
+) -> List[Loc]:
     first = snapshots[0]["map"]
+    skip_ids = {k.lower() for k in (exclude_ids or [])}
+    skip_bytes = {int(b) for b in (exclude_bytes or [])}
     keys = [
         k for k in first
-        if all(k in s["map"] and s["map"][k].get("samples") for s in snapshots)
+        if k.lower() not in skip_ids
+        and all(k in s["map"] and s["map"][k].get("samples") for s in snapshots)
     ]
     locs: List[Loc] = []
     for key in keys:
@@ -236,6 +247,8 @@ def build_locations(snapshots: List[Dict[str, Any]]) -> List[Loc]:
         last_frame = list(snapshots[-1]["map"][key]["samples"][-1])
         for blen, endian in ((1, "le"), (2, "le"), (2, "be")):
             for pos in range(0, dlc - blen + 1):
+                if any((pos + b) in skip_bytes for b in range(blen)):
+                    continue
                 raws: List[int] = []
                 ok = True
                 for s in snapshots:
@@ -248,12 +261,18 @@ def build_locations(snapshots: List[Dict[str, Any]]) -> List[Loc]:
                     continue
                 penalty = 0.0
                 roles: List[str] = []
+                max_spread = 0
                 for st in stats:
                     for b in range(blen):
                         if pos + b < len(st):
                             penalty = max(penalty, st[pos + b]["penalty"])
                             roles.append(st[pos + b]["role"])
+                            max_spread = max(max_spread, int(st[pos + b].get("spread", 0)))
                 if penalty >= 0.80:      # rolling counter or checksum
+                    continue
+                # Common-sense physical rule: slow signals like Battery SoC or Temperature
+                # cannot fluctuate wildly inside a single steady parked snapshot.
+                if mode in SLOW_STEADY_MODES and ("volatile" in roles or max_spread > 4):
                     continue
                 locs.append(Loc(key, can_id, extd, dlc, pos, blen, endian, raws,
                                 penalty, roles, last_frame))
@@ -497,7 +516,7 @@ def score_mode(mode: str, snapshots: List[Dict[str, Any]], pool: ThreadPoolExecu
                hints: Optional[List[Dict[str, Any]]] = None) -> Tuple[Ctx, List[Scored]]:
     """Run every detective for one signal type (soc / voltage)."""
     ctx = _make_ctx(mode, snapshots)
-    locs = build_locations(snapshots)
+    locs = build_locations(snapshots, mode=mode)
     scored = [Scored(loc=l) for l in locs]
 
     futures = [pool.submit(_run_proposer, n, ctx, locs) for n in PROPOSERS]
