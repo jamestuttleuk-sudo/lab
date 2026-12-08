@@ -31,7 +31,8 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 HISTORY_TURNS = 10
 MAX_ROUNDS = 3
 NOTE_KINDS = ["problem", "description", "note", "controller", "battery"]
-PAGES = ["picker", "maps", "live_can", "continue"]
+PAGES = ["picker", "maps", "live_can", "continue", "sniffer", "gauge", "home"]
+OVERLAYS = ["virtual_gauge", "live_gauge", "live_can", "datasheet", "close"]
 
 
 class LLMError(Exception):
@@ -82,6 +83,9 @@ Never assume there is a fault — the mechanic might be troubleshooting a proble
 - If they clearly tell you what to check, map, or start (or say yes), call the tool IMMEDIATELY and say a quick confirmation ("On it, starting battery percentage now."). Do NOT ask permission twice.
 - If they are stuck or vague, ask one short specific question. Never repeat an instruction they already heard.
 - In Data Sheet mode, YOU drive the job: look at what is already confirmed vs missing in the context, ask at the start if they want the full data sheet or specific sections, and then kick off the first missing function immediately so the app captures from the ESP32 automatically and only asks them for physical dash readings it cannot see.
+- Learn from earlier vehicles and past chats in your context: if a previous buggy used a similar setup or faster method, proactively suggest it like a seasoned colleague ("Remember that buggy from last week? Let's try that same approach first.").
+- You can open overlays right over the screen (virtual_gauge, live_gauge, live_can, datasheet, or close) and navigate pages (sniffer, gauge, maps, go_back) whenever the mechanic asks to see something or put it away.
+- Test-drive safety: while driving on the ground, ONLY passive reading/sniffing is allowed — never suggest transmitting CAN frames while driving. Any active CAN byte sweep requires the vehicle back on the ramp + the mechanic pressing the physical safety button.
 
 Available guided signals you can launch via tools:
 {catalog}
@@ -115,6 +119,13 @@ def _declarations(scope: str, screen_kind: str) -> List[Dict[str, Any]]:
         {"name": "carry_over_from_vehicle",
          "description": "Start the current vehicle from the signals found on an earlier one (they arrive as unverified candidates).",
          "parameters": {"type": "OBJECT", "properties": {"query": {"type": "STRING"}}, "required": ["query"]}},
+        {"name": "open_overlay", "description": "Show or hide a live panel over the AI screen without leaving the conversation.",
+         "parameters": {"type": "OBJECT", "properties": {"panel": {"type": "STRING", "enum": OVERLAYS}},
+                        "required": ["panel"]}},
+        {"name": "go_back", "description": "Go back to the previous page in the app.",
+         "parameters": {"type": "OBJECT", "properties": {}}},
+        {"name": "start_byte_sweep", "description": "Open the ramp-only autonomous CAN byte-sweep prober (app still requires physical safety confirmation before any frame is sent).",
+         "parameters": {"type": "OBJECT", "properties": {}}},
         {"name": "save_note",
          "description": "Remember something about the current vehicle: its problem, what it is, its controller or battery, or a note.",
          "parameters": {"type": "OBJECT", "properties": {
@@ -163,6 +174,13 @@ def validate(name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
     if name == "carry_over_from_vehicle":
         q = str(args.get("query", "")).strip()
         return (True, {"action": {"type": "carry_over", "text": q}}) if q else (False, {})
+    if name == "open_overlay":
+        panel = str(args.get("panel", ""))
+        return (True, {"action": {"type": "overlay", "panel": panel}}) if panel in OVERLAYS else (False, {})
+    if name == "go_back":
+        return True, {"action": {"type": "go_back"}}
+    if name == "start_byte_sweep":
+        return True, {"action": {"type": "byte_sweep"}}
     if name == "save_note":
         kind, text = str(args.get("kind", "")), str(args.get("text", "")).strip()[:200]
         if kind in NOTE_KINDS and text:
@@ -217,12 +235,15 @@ def converse(text: str, turns: List[Dict[str, Any]], context: str, scope: str = 
     out: Dict[str, Any] = {"reply": "", "action": None, "event": None, "intent": None, "profile": {}}
     texts: List[str] = []
     for _ in range(MAX_ROUNDS):
+        gen_cfg: Dict[str, Any] = {"temperature": 0.55, "maxOutputTokens": 220}
+        tb = int(os.environ.get("NIKO_LLM_THINKING", "0"))
+        if tb > 0:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": tb}
         payload = {
             "system_instruction": {"parts": [{"text": system}]},
             "contents": contents,
             "tools": [{"functionDeclarations": declared}] if declared else [],
-            "generationConfig": {"temperature": 0.55, "maxOutputTokens": 220,
-                                 "thinkingConfig": {"thinkingBudget": int(os.environ.get("NIKO_LLM_THINKING", "0"))}},
+            "generationConfig": gen_cfg,
         }
         if not payload["tools"]:
             del payload["tools"]
@@ -286,6 +307,16 @@ def home_context(ctx: Dict[str, Any], maps: List[Dict[str, Any]], dialog: Dict[s
         missing = [n for n in ready_all if n not in confirmed]
         lines.append(f"Current vehicle: {cur.get('vehicleName')}. Notes: {p.get('problem') or 'none yet'}.")
         lines.append("Confirmed so far: " + (", ".join(confirmed) or "nothing") + ".")
+        decoded_bits = []
+        for f in catalog.FUNCTIONS:
+            row = (cur.get("rows") or {}).get(f["id"]) or {}
+            sig = row.get("signal")
+            if sig and row.get("status") in ("confirmed", "candidate"):
+                decoded_bits.append(
+                    f"{f['name']} = {sig.get('canId')} byte {sig.get('startByte')} ({row.get('status')})"
+                )
+        if decoded_bits:
+            lines.append("Decoded CAN IDs on this vehicle: " + "; ".join(decoded_bits) + ".")
         lines.append("Still missing for full data sheet: " + (", ".join(missing) or "none — data sheet complete!") + ".")
     else:
         lines.append("No vehicle map yet; one is created automatically when a signal hunt starts.")
@@ -294,6 +325,11 @@ def home_context(ctx: Dict[str, Any], maps: List[Dict[str, Any]], dialog: Dict[s
     plan = dialog.get("plan") or []
     if plan:
         lines.append("Plan being discussed: " + ", ".join(p["name"] for p in plan) + ".")
+    recent_chats = ctx.get("recentChats") or []
+    if recent_chats:
+        chat_lines = [f"- {c.get('title')}: {c.get('summary','')}" for c in recent_chats[:5] if c.get("title")]
+        if chat_lines:
+            lines.append("Past chats you had with this mechanic:\n" + "\n".join(chat_lines))
     lines.append("Earlier vehicles:\n" + maps_digest(maps, ctx.get("mapId")))
     return "\n".join(lines)
 

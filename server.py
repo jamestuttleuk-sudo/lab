@@ -35,8 +35,10 @@ import coach
 import hunt
 import llm
 import memory
+import prober
 import safety
 import session as battery
+import tts
 import vehiclemap
 import voice
 from can_ai_brain import generate_dbc, isolate_battery_ids
@@ -139,6 +141,28 @@ class HintsRequest(BaseModel):
 class CarryRequest(BaseModel):
     map: Dict[str, Any]
     source: Dict[str, Any]
+
+
+class TtsRequest(BaseModel):
+    text: str
+    voice: str = ""
+    rate: str = ""
+
+
+class DriveDeltasRequest(BaseModel):
+    before: Dict[str, Any]
+    after: Dict[str, Any]
+
+
+class ProbePlanRequest(BaseModel):
+    snapshot: Dict[str, Any]
+    knownIds: List[str] = []
+    maxProbes: int = 24
+
+
+class ProbeNextRequest(BaseModel):
+    sweep: Dict[str, Any]
+    token: Optional[str] = None
 
 
 class SessionResume(BaseModel):
@@ -549,6 +573,38 @@ def memory_carryover(req: CarryRequest, x_niko_passcode: Optional[str] = Header(
     require_auth(x_niko_passcode)
     doc, names = vehiclemap.carry_over(req.map, req.source)
     return {"map": doc, "carried": names}
+
+
+@app.post("/api/tts")
+async def tts_endpoint(req: TtsRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Response:
+    require_auth(x_niko_passcode)
+    try:
+        audio = await tts.synthesize(req.text, req.voice, req.rate)
+    except tts.TTSError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return Response(content=audio, media_type="audio/mpeg")
+
+
+@app.post("/api/drive/deltas")
+def drive_deltas(req: DriveDeltasRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Passive read-only live drive watcher. Never transmits CAN frames."""
+    require_auth(x_niko_passcode)
+    return prober.passive_deltas(req.before, req.after)
+
+
+@app.post("/api/probe/plan")
+def probe_plan(req: ProbePlanRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    require_auth(x_niko_passcode)
+    return prober.plan_sweep(req.snapshot, req.knownIds, req.maxProbes)
+
+
+@app.post("/api/probe/next")
+def probe_next(req: ProbeNextRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    require_auth(x_niko_passcode)
+    try:
+        return prober.next_probe(req.sweep, req.token)
+    except safety.SafetyError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
 
 @app.post("/api/map/resolve")
