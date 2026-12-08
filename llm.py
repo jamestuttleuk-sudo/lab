@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import catalog
 import memory
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 HISTORY_TURNS = 10
 MAX_ROUNDS = 3
 NOTE_KINDS = ["problem", "description", "note", "controller", "battery"]
