@@ -27,11 +27,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import catalog
 import memory
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
 HISTORY_TURNS = 10
 MAX_ROUNDS = 3
 NOTE_KINDS = ["problem", "description", "note", "controller", "battery"]
-PAGES = ["picker", "maps", "live_can", "continue", "sniffer", "gauge", "home"]
+PAGES = ["picker", "maps", "live_can", "continue", "sniffer", "gauge", "home",
+         "vehicles", "mirroring", "dev_tools", "settings", "diagnostics"]
 OVERLAYS = ["virtual_gauge", "live_gauge", "live_can", "datasheet", "close"]
 
 
@@ -93,7 +94,7 @@ Conversation & zero pushiness (CRITICAL):
 
 Available guided signals you can launch via tools:
 {catalog}
-You also remember every past vehicle and past chat, can open overlays (virtual_gauge, live_gauge, live_can, datasheet, close), filter live CAN data, navigate pages (sniffer, gauge, maps, go_back), and export PDF/Excel.
+You stay live in the top-right corner across EVERY page in the app. ALWAYS use open_page to navigate to the real full-screen app pages (gauge for the real battery gauge, live_can for the live CAN table, sniffer for Bus Sniffer, diagnostics for Advanced Diagnostics, home, vehicles, mirroring, dev_tools, settings, maps), use filter_live_can to freeze/highlight/pause/clear the live CAN table hands-free while they watch it, use go_back to step back, and call switch_off_ai when they ask to turn/switch off AI. NEVER use tiny pop-up overlays when they ask for the gauge or live CAN — take them to the real page!
 
 Hard rules:
 - Never invent CAN IDs, byte positions, scaling, or values. Only quote numbers from the context.
@@ -126,13 +127,17 @@ def _declarations(scope: str, screen_kind: str) -> List[Dict[str, Any]]:
         {"name": "open_overlay", "description": "Show or hide a live panel over the AI screen without leaving the conversation.",
          "parameters": {"type": "OBJECT", "properties": {"panel": {"type": "STRING", "enum": OVERLAYS}},
                         "required": ["panel"]}},
-        {"name": "filter_live_can", "description": "Apply live filters to the Live CAN Data Sheet on screen (ignore specific byte indices 0-7, hide fluctuating/noisy bytes, exclude specific CAN IDs, or clear filters).",
+        {"name": "filter_live_can", "description": "Manipulate the live CAN table on screen: ignore bytes 0-7, freeze/hide fluctuating IDs or bytes, highlight specific CAN IDs, pause/resume, or clear filters.",
          "parameters": {"type": "OBJECT", "properties": {
              "ignore_bytes": {"type": "ARRAY", "items": {"type": "INTEGER"}},
              "hide_fluctuating": {"type": "BOOLEAN"},
+             "highlight_ids": {"type": "ARRAY", "items": {"type": "STRING"}},
              "exclude_ids": {"type": "ARRAY", "items": {"type": "STRING"}},
+             "paused": {"type": "BOOLEAN"},
              "clear": {"type": "BOOLEAN"}}}},
         {"name": "go_back", "description": "Go back to the previous page in the app.",
+         "parameters": {"type": "OBJECT", "properties": {}}},
+        {"name": "switch_off_ai", "description": "Turn off / close the global AI voice assistant when the mechanic says switch off AI.",
          "parameters": {"type": "OBJECT", "properties": {}}},
         {"name": "start_byte_sweep", "description": "Open the ramp-only autonomous CAN byte-sweep prober (app still requires physical safety confirmation before any frame is sent).",
          "parameters": {"type": "OBJECT", "properties": {}}},
@@ -186,6 +191,12 @@ def validate(name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         return (True, {"action": {"type": "carry_over", "text": q}}) if q else (False, {})
     if name == "open_overlay":
         panel = str(args.get("panel", ""))
+        if panel in ("live_gauge", "virtual_gauge"):
+            return True, {"action": {"type": "open", "page": "gauge"}}
+        if panel == "live_can":
+            return True, {"action": {"type": "open", "page": "live_can"}}
+        if panel == "datasheet":
+            return True, {"action": {"type": "open", "page": "maps"}}
         return (True, {"action": {"type": "overlay", "panel": panel}}) if panel in OVERLAYS else (False, {})
     if name == "filter_live_can":
         filt: Dict[str, Any] = {"type": "filter_can"}
@@ -193,13 +204,19 @@ def validate(name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
             filt["ignoreBytes"] = [int(x) for x in args["ignore_bytes"] if isinstance(x, (int, float)) and 0 <= int(x) <= 7]
         if args.get("hide_fluctuating") is not None:
             filt["hideFluctuating"] = bool(args["hide_fluctuating"])
+        if isinstance(args.get("highlight_ids"), list):
+            filt["highlightIds"] = [str(x).strip() for x in args["highlight_ids"] if str(x).strip()]
         if isinstance(args.get("exclude_ids"), list):
             filt["excludeIds"] = [str(x).strip() for x in args["exclude_ids"] if str(x).strip()]
+        if args.get("paused") is not None:
+            filt["paused"] = bool(args["paused"])
         if args.get("clear") is not None:
             filt["clear"] = bool(args["clear"])
         return True, {"action": filt}
     if name == "go_back":
         return True, {"action": {"type": "go_back"}}
+    if name == "switch_off_ai":
+        return True, {"action": {"type": "switch_off"}}
     if name == "start_byte_sweep":
         return True, {"action": {"type": "byte_sweep"}}
     if name == "save_note":
@@ -321,6 +338,10 @@ def home_context(ctx: Dict[str, Any], maps: List[Dict[str, Any]], dialog: Dict[s
         lines = ["Mode: DATA SHEET REVERSE-ENGINEERING. Work collaboratively to map unknown CAN signals. Do not push or repeat questions; follow what the mechanic asks right now."]
     else:
         lines = ["Mode: GENERAL DIAGNOSTICS & INVESTIGATION. Relaxed colleague conversation — help with faults, live CAN inspection, or bench ideas without assuming anything is broken or pushing tests."]
+    user_name = str(ctx.get("userName") or "James").strip()
+    lines.append(f"Mechanic's name: {user_name} (use their name naturally now and then like a real colleague).")
+    if ctx.get("currentPage"):
+        lines.append(f"Page currently open on phone: {ctx['currentPage']}.")
     if cur:
         p = cur.get("profile") or {}
         confirmed = memory.confirmed_names(cur)

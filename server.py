@@ -17,6 +17,7 @@ sends it back to resume. Server memory is only a cache.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -123,6 +124,7 @@ class ChatRequest(BaseModel):
     text: str
     dialog: Optional[Dict[str, Any]] = None
     ctx: Optional[Dict[str, Any]] = None
+    includeAudio: bool = False
 
 
 class RecallRequest(BaseModel):
@@ -528,11 +530,12 @@ def map_say(req: MapSay, x_niko_passcode: Optional[str] = Header(default=None)) 
 
 
 @app.post("/api/chat")
-def chat_endpoint(req: ChatRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+async def chat_endpoint(req: ChatRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     """Home voice chat. Phone keeps `dialog` (with turns) and sends it back each time."""
     require_auth(x_niko_passcode)
     ctx = dict(req.ctx or {})
     maps = ctx.pop("maps", None) or []
+    out: Optional[Dict[str, Any]] = None
     if llm.enabled():
         d = dialogue._norm(req.dialog)
         try:
@@ -543,13 +546,20 @@ def chat_endpoint(req: ChatRequest, x_niko_passcode: Optional[str] = Header(defa
                                executors={"recall_vehicles": _recall,
                                           "related_vehicles": lambda a: memory.related(cur, maps) if cur else "no current vehicle"})
             d["turns"] = (d["turns"] + [{"u": req.text[:200], "a": got["reply"][:300]}])[-10:]
-            return {"reply": got["reply"], "say": got["reply"], "dialog": d, "action": got.get("action"),
-                    "profile": got.get("profile") or {}, "chips": [], "llm": True}
+            out = {"reply": got["reply"], "say": got["reply"], "dialog": d, "action": got.get("action"),
+                   "profile": got.get("profile") or {}, "chips": [], "llm": True}
         except llm.LLMError:
             pass
-    out = dialogue.chat(req.text, req.dialog, ctx)
-    out["chips"] = []
-    out["llm"] = False
+    if out is None:
+        out = dialogue.chat(req.text, req.dialog, ctx)
+        out["chips"] = []
+        out["llm"] = False
+    if req.includeAudio and out.get("say"):
+        try:
+            mp3 = await tts.synthesize(str(out["say"]))
+            out["audioB64"] = base64.b64encode(mp3).decode("ascii")
+        except tts.TTSError:
+            pass
     return out
 
 
