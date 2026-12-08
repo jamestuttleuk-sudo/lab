@@ -473,7 +473,28 @@ def _make_ctx(mode: str, snapshots: List[Dict[str, Any]]) -> Ctx:
     )
 
 
-def score_mode(mode: str, snapshots: List[Dict[str, Any]], pool: ThreadPoolExecutor) -> Tuple[Ctx, List[Scored]]:
+def apply_hints(ctx: Ctx, scored: List[Scored], hints: Optional[List[Dict[str, Any]]]) -> None:
+    """Memory: a location where an earlier vehicle had this same signal gets a head start."""
+    for h in hints or []:
+        if h.get("mode") != ctx.mode:
+            continue
+        for s in scored:
+            loc = s.loc
+            if (loc.key.lower() != str(h.get("key", "")).lower() or loc.pos != h.get("startByte")
+                    or loc.blen != h.get("byteLen") or loc.endian != h.get("endian")):
+                continue
+            bonus = float(h.get("weight", 2.0))
+            note = f"Same place as on {h.get('source', 'an earlier vehicle')}"
+            sc = h.get("scale")
+            if sc and s.chosen is not None and s.chosen.scale and abs(s.chosen.scale - sc) / abs(sc) < 0.03:
+                bonus += 1.0
+                note += ", with the same scaling"
+            s.evidence.append({"detector": "memory", "score": 0.9, "weight": bonus / 2.2, "note": note})
+            s.logit += bonus
+
+
+def score_mode(mode: str, snapshots: List[Dict[str, Any]], pool: ThreadPoolExecutor,
+               hints: Optional[List[Dict[str, Any]]] = None) -> Tuple[Ctx, List[Scored]]:
     """Run every detective for one signal type (soc / voltage)."""
     ctx = _make_ctx(mode, snapshots)
     locs = build_locations(snapshots)
@@ -512,6 +533,7 @@ def score_mode(mode: str, snapshots: List[Dict[str, Any]], pool: ThreadPoolExecu
         s.logit = sum(e["weight"] * _logit(e["score"]) for e in s.evidence)
         if ctx.nsnap == 1:
             s.logit *= SINGLE_READING_DAMPING
+    apply_hints(ctx, scored, hints)
     return ctx, scored
 
 
@@ -672,11 +694,12 @@ def next_action(ctx: Ctx, soc: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def detect_quantity(quantity: str, snapshots: List[Dict[str, Any]],
-                    feedback: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+                    feedback: Optional[List[Dict[str, Any]]] = None,
+                    hints: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Ensemble run for any single quantity in QUANTITIES (speed, current, temperature, ...)."""
     started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        ctx, scored = score_mode(quantity, snapshots, pool)
+        ctx, scored = score_mode(quantity, snapshots, pool, hints)
     cands = finalize(ctx, scored, feedback or [])
     return {"engine": ENGINE_NAME, "quantity": quantity, "candidates": cands,
             "nextAction": next_action(ctx, cands),
@@ -687,6 +710,7 @@ def detect(
     soc_snapshots: List[Dict[str, Any]],
     volt_snapshots: List[Dict[str, Any]],
     feedback: Optional[List[Dict[str, Any]]] = None,
+    hints: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run the whole ensemble and return ranked hypotheses for SOC and voltage."""
     started = time.perf_counter()

@@ -85,7 +85,8 @@ def _read(sample: List[int], pos: int, blen: int, endian: str) -> Optional[int]:
     return (sample[pos] << 8) | sample[pos + 1]
 
 
-def analyze(captures: List[Dict[str, Any]], kind: str) -> List[Dict[str, Any]]:
+def analyze(captures: List[Dict[str, Any]], kind: str,
+            hints: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """captures: [{"label": "rest"|"active", "map": {...}}, ...] in protocol order."""
     labels = [c["label"] for c in captures]
     rest_idx = [i for i, l in enumerate(labels) if l == "rest"]
@@ -177,6 +178,12 @@ def analyze(captures: List[Dict[str, Any]], kind: str) -> List[Dict[str, Any]]:
                 if absent_in_rest:
                     evidence.append({"detector": "appearance", "weight": 1.0, "score": 0.85,
                                      "note": "This ID only appears while the control is active"})
+                for hint in hints or []:
+                    if (str(hint.get("key", "")).lower() == key.lower() and hint.get("startByte") == pos
+                            and hint.get("byteLen") == blen and hint.get("endian") == endian):
+                        evidence.append({"detector": "memory", "weight": float(hint.get("weight", 2.0)) / 2.2,
+                                         "score": 0.9,
+                                         "note": f"Same place as on {hint.get('source', 'an earlier vehicle')}"})
                 logit = sum(e["weight"] * _logit(e["score"]) for e in evidence)
                 found.append({
                     "key": key, "id": int(ref["id"]), "extd": bool(ref.get("extd", True)), "dlc": dlc,
@@ -227,7 +234,8 @@ def test_plan(h: Dict[str, Any]) -> Dict[str, Any]:
 # session
 # --------------------------------------------------------------------------
 
-def new_hunt(vehicle_name: str, component: str, baud_kbps: int) -> Dict[str, Any]:
+def new_hunt(vehicle_name: str, component: str, baud_kbps: int,
+             hints: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     if component not in PROTOCOLS:
         raise ValueError(f"Unknown component '{component}'")
     return {
@@ -236,6 +244,7 @@ def new_hunt(vehicle_name: str, component: str, baud_kbps: int) -> Dict[str, Any
         "createdAt": time.time(), "updatedAt": time.time(),
         "phase": "intro", "stepIndex": 0, "captures": [], "candidates": [],
         "tested": [], "pending": None, "result": None, "note": "", "interlock": safety.new_interlock(),
+        "hints": hints or [],
     }
 
 
@@ -315,6 +324,7 @@ def _finish(s: Dict[str, Any], save: Optional[Callable[[Dict[str, Any]], None]])
     related = [t for t in s["tested"] if t["result"] == "partial"]
     s["result"] = {"component": s["component"], "name": p["name"], "vehicleName": s["vehicleName"],
                    "baudKbps": s["baudKbps"],
+                   "seenIds": sorted({k for c in s["captures"] for k in c["map"]})[:150],
                    "found": found["hyp"] if found else None,
                    "related": [t["hyp"] for t in related],
                    "tested": [{"sig": t["hyp"]["sig"], "result": t["result"]} for t in s["tested"]]}
@@ -338,7 +348,7 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
     t = str(ev.get("type", ""))
     s["note"] = ""
     if t == "restart":
-        fresh = new_hunt(s["vehicleName"], s["component"], s["baudKbps"])
+        fresh = new_hunt(s["vehicleName"], s["component"], s["baudKbps"], s.get("hints"))
         fresh["id"] = s["id"]
         s.clear()
         s.update(fresh)
@@ -376,7 +386,8 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
             s["captures"].append({"label": steps[s["stepIndex"]]["label"], "map": ev["map"]})
             s["stepIndex"] += 1
             if s["stepIndex"] >= len(steps):
-                s["candidates"] = analyze(s["captures"], PROTOCOLS[s["component"]]["kind"])
+                s["candidates"] = analyze(s["captures"], PROTOCOLS[s["component"]]["kind"],
+                                          [h for h in s.get("hints", []) if h.get("mode") == s["component"]])
                 if not s["candidates"] or not _enter_test(s, 0):
                     s["tested"] = []
                     _finish(s, save)

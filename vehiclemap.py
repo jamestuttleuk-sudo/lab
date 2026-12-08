@@ -1,5 +1,5 @@
-"""
-NIKO vehicle map — the document that records what we have decoded on one vehicle
+﻿"""
+NIKO vehicle map â€” the document that records what we have decoded on one vehicle
 --------------------------------------------------------------------------------
 The phone owns this document (the free Render tier cannot keep files), sends it
 with each request, and gets the updated copy back. Every catalog function has a
@@ -37,10 +37,11 @@ def _blank_row() -> Dict[str, Any]:
 
 
 def new_map(vehicle_name: str, baud_kbps: int) -> Dict[str, Any]:
-    return {"version": 1, "id": f"map-{int(time.time() * 1000)}",
+    return {"version": 1, "id": f"map-{int(time.time() * 1000)}-{__import__('secrets').token_hex(2)}",
             "vehicleName": vehicle_name.strip() or "Unknown EV", "baudKbps": baud_kbps,
             "createdAt": _now(), "updatedAt": _now(),
             "rows": {f["id"]: _blank_row() for f in catalog.FUNCTIONS},
+            "profile": {}, "journal": [], "idsSeen": [],
             "cursor": None, "log": []}
 
 
@@ -58,8 +59,17 @@ def _signal_from_hyp(h: Dict[str, Any], unit: str) -> Dict[str, Any]:
 
 
 def _ensure_rows(doc: Dict[str, Any]) -> None:
+    doc.setdefault("profile", {})
+    doc.setdefault("journal", [])
+    doc.setdefault("idsSeen", [])
     for f in catalog.FUNCTIONS:
         doc["rows"].setdefault(f["id"], _blank_row())
+
+
+def journal_add(doc: Dict[str, Any], kind: str, text: str) -> None:
+    """A line in the vehicle's memory: what we did, found, noted or were told to remember."""
+    doc.setdefault("journal", []).append({"at": _now(), "kind": kind, "text": text[:200]})
+    doc["journal"] = doc["journal"][-300:]
 
 
 def apply_result(doc: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,7 +105,40 @@ def apply_result(doc: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]:
             changed.append(fid)
     if changed:
         _touch(doc, "Session result: " + ", ".join(changed))
+    for fid in changed:
+        r = doc["rows"][fid]
+        name = (catalog.get_function(fid) or {}).get("name", fid)
+        sig = r["signal"]
+        if sig:
+            journal_add(doc, "event", f"{name}: {sig['canId']} byte {sig['startByte']}, "
+                                      + ("confirmed by a live test" if r["verified"] else "not yet verified"))
+        else:
+            journal_add(doc, "event", f"{name}: nothing found this time")
+    ids = result.get("seenIds")
+    if ids:
+        doc["idsSeen"] = sorted(set(doc.get("idsSeen", [])) | {str(i) for i in ids})[:200]
     return doc
+
+
+def carry_over(doc: Dict[str, Any], source: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """Start this vehicle from what another one taught us. Rows arrive as unverified candidates."""
+    doc = copy.deepcopy(doc)
+    _ensure_rows(doc)
+    names: List[str] = []
+    for f in catalog.FUNCTIONS:
+        sr = source.get("rows", {}).get(f["id"])
+        cr = doc["rows"].get(f["id"])
+        if sr and sr.get("signal") and sr.get("status") in ("confirmed", "candidate") and cr and cr["status"] == "unknown":
+            doc["rows"][f["id"]] = {
+                "status": "candidate", "signal": copy.deepcopy(sr["signal"]),
+                "probability": min(0.6, sr.get("probability") or 0.5), "verified": False,
+                "notes": f"Carried over from {source.get('vehicleName')}; check it on this vehicle.",
+                "candidates": [], "updatedAt": _now()}
+            names.append(f["name"].lower())
+    if names:
+        _touch(doc, "Carried over from " + str(source.get("vehicleName")))
+        journal_add(doc, "event", f"Carried over {', '.join(names)} from {source.get('vehicleName')}")
+    return doc, names
 
 
 def set_cursor(doc: Dict[str, Any], function_id: Optional[str], state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -148,7 +191,8 @@ def standard_table(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         r = doc["rows"].get(f["id"]) or _blank_row()
         sig = r["signal"] or {}
         status = STATUS_LABEL[r["status"]] if f["status"] == "ready" or r["status"] != "unknown" else "Planned"
-        rows.append({"group": group_name[f["group"]], "function": f["name"], "status": status,
+        rows.append({"functionId": f["id"], "mode": f["mode"], "ready": f["status"] == "ready",
+                     "group": group_name[f["group"]], "function": f["name"], "status": status,
                      "canId": sig.get("canId", ""), "startByte": _fmt(sig.get("startByte")),
                      "length": _fmt(sig.get("byteLen")),
                      "byteOrder": {"le": "Little", "be": "Big"}.get(sig.get("endian"), ""),
@@ -342,6 +386,41 @@ def edit_by_voice(doc: Dict[str, Any], text: str) -> Tuple[Dict[str, Any], str, 
                        "rest": None, "active": None, "sig": f"{key}:{int(byte)}:{length}:{endian}"}}
         _touch(doc, f"Set {fn['id']} by voice")
         return doc, f"Set {fn['name'].lower()} to {key} byte {int(byte)}.", {"type": "set", "functionId": fn["id"]}
+
+    m = re.search(r"\b(?:the )?(?:problem|fault|issue|symptom) (?:is|was) (.+)$", t)
+    if m:
+        doc["profile"]["problem"] = m.group(1).strip()
+        journal_add(doc, "note", "Problem: " + m.group(1).strip())
+        _touch(doc, "Problem noted")
+        return doc, "Noted the problem.", {"type": "profile"}
+
+    for key, pat in (("controller", r"\bthe controller is (?:an? )?(.+)$"), ("battery", r"\bthe battery is (?:an? )?(.+)$")):
+        m = re.search(pat, t)
+        if m:
+            doc["profile"][key] = m.group(1).strip().title()
+            _touch(doc, f"{key} noted")
+            return doc, f"Noted the {key}.", {"type": "profile"}
+
+    m = re.search(r"\btag (?:it|this|that)(?: as)? (.+)$", t)
+    if m:
+        doc["profile"].setdefault("tags", []).append(m.group(1).strip())
+        _touch(doc, "Tagged")
+        return doc, "Tagged.", {"type": "profile"}
+
+    m = re.search(r"\bremember (?:that )?(.+)$", t)
+    if m:
+        journal_add(doc, "remember", m.group(1).strip())
+        _touch(doc, "Remembered")
+        return doc, "I'll remember that.", {"type": "remember"}
+
+    m = re.search(r"\b(?:this is|it is|it'?s) (?:an? |the )?(.+)$", t)
+    if m and len(m.group(1).split()) <= 8:
+        desc = m.group(1).strip().title()
+        doc["profile"]["description"] = desc
+        if doc.get("vehicleName", "").strip().lower() in ("my vehicle", "unknown ev", "unknown ev #1", "new vehicle"):
+            doc["vehicleName"] = desc
+        _touch(doc, "Described")
+        return doc, f"Got it, {desc}.", {"type": "profile"}
 
     return doc, "Sorry, I didn't catch what to change.", {"type": "unknown"}
 

@@ -28,9 +28,13 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 import catalog
+import dialogue
 import engineer
 import exporter
+import coach
 import hunt
+import llm
+import memory
 import safety
 import session as battery
 import vehiclemap
@@ -110,6 +114,31 @@ class SessionCreate(BaseModel):
     vehicleName: str = "Unknown EV"
     baudKbps: int = 250
     mode: str = "battery"      # battery | speed | current | temperature | throttle | brake | horn | lights
+    hints: List[Dict[str, Any]] = []
+
+
+class ChatRequest(BaseModel):
+    text: str
+    dialog: Optional[Dict[str, Any]] = None
+    ctx: Optional[Dict[str, Any]] = None
+
+
+class RecallRequest(BaseModel):
+    text: str
+    maps: List[Dict[str, Any]] = []
+    currentId: Optional[str] = None
+    related: bool = False
+
+
+class HintsRequest(BaseModel):
+    functionId: str
+    map: Dict[str, Any]
+    maps: List[Dict[str, Any]] = []
+
+
+class CarryRequest(BaseModel):
+    map: Dict[str, Any]
+    source: Dict[str, Any]
 
 
 class SessionResume(BaseModel):
@@ -234,7 +263,8 @@ def root() -> Dict[str, Any]:
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     return {"ok": True, "engine": ENGINE_NAME, "tokensUsed": 0,
-            "quantities": sorted(QUANTITIES), "components": sorted(hunt.PROTOCOLS)}
+            "quantities": sorted(QUANTITIES), "components": sorted(hunt.PROTOCOLS),
+            "llm": {"enabled": llm.enabled(), "model": llm.model_name()}}
 
 
 @app.post("/api/auth")
@@ -274,9 +304,9 @@ def diagnostics_route(req: RouteRequest, x_niko_passcode: Optional[str] = Header
 def create_session(req: SessionCreate, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     require_auth(x_niko_passcode)
     if req.mode in VALUE_MODES:
-        s = battery.new_session(req.vehicleName, req.baudKbps, VALUE_MODES[req.mode])
+        s = battery.new_session(req.vehicleName, req.baudKbps, VALUE_MODES[req.mode], req.hints)
     elif req.mode in hunt.PROTOCOLS:
-        s = hunt.new_hunt(req.vehicleName, req.mode, req.baudKbps)
+        s = hunt.new_hunt(req.vehicleName, req.mode, req.baudKbps, req.hints)
     else:
         raise HTTPException(status_code=400, detail=f"Unknown mode '{req.mode}'")
     sessions.save(s)
@@ -319,9 +349,23 @@ def session_say(sid: str, req: SayRequest, x_niko_passcode: Optional[str] = Head
     intent = voice.parse(req.text, current)
     reply = voice.reply_for(intent)
     action: Optional[Dict[str, Any]] = None
+    chatted = False
+    sess_intent: Optional[str] = None
 
     if intent["type"] in ("unknown", "repeat"):
         eng = engineer.parse(req.text)
+        if eng is None:
+            conv = _session_conversation(req.text, s, current)
+            reply, chatted = conv["reply"], True
+            if conv.get("event"):
+                screen = engine.handle_event(s, dict(conv["event"]), _save_to_library)
+                sessions.save(s)
+                intent = {"type": conv["event"]["type"]}
+                chatted = False
+            else:
+                intent = {"type": "capture_now" if conv.get("intent") == "capture_now" else "chat"}
+            if conv.get("action"):
+                action = conv["action"]
         if eng is not None:
             intent, reply = eng, ""
             kind = eng["type"]
@@ -355,9 +399,14 @@ def session_say(sid: str, req: SayRequest, x_niko_passcode: Optional[str] = Head
                         action = {"refused": str(exc), "needsSafety": True}
             elif kind == "export":
                 reply = f"Preparing the {'Excel sheet' if eng['format'] == 'xlsx' else 'PDF'}."
+            elif kind in ("recall", "carry_over"):
+                reply = "One moment, let me think back."
             elif kind == "open_page":
                 reply = {"live_can": "Opening the live CAN feed.", "map": "Opening the map."}.get(eng["page"], "Opening.")
-        screen = current
+        if intent["type"] in ("chat", "capture_now") or eng is not None:
+            screen = current
+        else:
+            screen = engine.screen_for(s)
     elif intent["type"] in ("capture_now",):
         screen = current
     else:
@@ -368,11 +417,34 @@ def session_say(sid: str, req: SayRequest, x_niko_passcode: Optional[str] = Head
             reply = "Stopped."
 
     say = (reply + " " + (screen.get("say", "") if intent["type"] not in ("capture_now", "explain", "open_page",
-                                                                          "send_frame", "throttle", "export")
+                                                                          "send_frame", "throttle", "export",
+                                                                          "recall", "carry_over", "chat")
                           else "")).strip()
     out = {"heard": req.text, "intent": intent, "reply": reply, "action": action,
            "screen": _packed(s, screen), "say": say}
     return out
+
+
+def _session_conversation(text: str, s: Dict[str, Any], screen: Dict[str, Any]) -> Dict[str, Any]:
+    """Free talk during a guided investigation: LLM if available, else rules. Never raises."""
+    chat_hist = s.setdefault("chat", [])
+    result: Optional[Dict[str, Any]] = None
+    if llm.enabled():
+        try:
+            got = llm.converse(text, chat_hist, llm.session_context(s, screen), scope="session",
+                               screen_kind=screen.get("kind", ""))
+            result = {"reply": got["reply"], "event": got.get("event"), "intent": got.get("intent"),
+                      "action": got.get("action")}
+        except llm.LLMError:
+            result = None
+    if result is None and s.get("quantity") in QUANTITIES:
+        c = coach.answer(text, s, screen)
+        if c:
+            result = {"reply": c["reply"], "event": c.get("event"), "intent": c.get("intent"), "action": None}
+    if result is None:
+        result = {**dialogue.session_fallback(text, screen), "event": None, "intent": None, "action": None}
+    s["chat"] = (chat_hist + [{"u": text[:200], "a": result["reply"][:300]}])[-12:]
+    return result
 
 
 def _throttle_signal(sig: Dict[str, Any]) -> Dict[str, Any]:
@@ -425,10 +497,58 @@ def map_say(req: MapSay, x_niko_passcode: Optional[str] = Header(default=None)) 
     doc, reply, intent = vehiclemap.edit_by_voice(req.map, req.text)
     if intent["type"] == "unknown":
         eng = engineer.parse(req.text)
-        if eng and eng["type"] in ("export", "open_page"):
+        if eng and eng["type"] in ("export", "open_page", "recall", "carry_over"):
             intent, reply = eng, ("Preparing the Excel sheet." if eng.get("format") == "xlsx" else
                                   "Preparing the PDF." if eng["type"] == "export" else "Opening that.")
     return {"map": doc, "reply": reply, "intent": intent}
+
+
+@app.post("/api/chat")
+def chat_endpoint(req: ChatRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Home voice chat. Phone keeps `dialog` (with turns) and sends it back each time."""
+    require_auth(x_niko_passcode)
+    ctx = dict(req.ctx or {})
+    maps = ctx.pop("maps", None) or []
+    if llm.enabled():
+        d = dialogue._norm(req.dialog)
+        try:
+            def _recall(a: Dict[str, Any]) -> Any:
+                return memory.recall(str(a.get("query", "")), maps, None, ctx.get("mapId"))
+            cur = next((m for m in maps if m.get("id") == ctx.get("mapId")), None)
+            got = llm.converse(req.text, d["turns"], llm.home_context(ctx, maps, d), scope="home",
+                               executors={"recall_vehicles": _recall,
+                                          "related_vehicles": lambda a: memory.related(cur, maps) if cur else "no current vehicle"})
+            d["turns"] = (d["turns"] + [{"u": req.text[:200], "a": got["reply"][:300]}])[-10:]
+            return {"reply": got["reply"], "say": got["reply"], "dialog": d, "action": got.get("action"),
+                    "profile": got.get("profile") or {}, "chips": [], "llm": True}
+        except llm.LLMError:
+            pass
+    out = dialogue.chat(req.text, req.dialog, ctx)
+    out["chips"] = []
+    out["llm"] = False
+    return out
+
+
+@app.post("/api/memory/recall")
+def memory_recall(req: RecallRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    require_auth(x_niko_passcode)
+    if req.related:
+        cur = next((m for m in req.maps if m.get("id") == req.currentId), None)
+        return memory.related(cur, req.maps) if cur else {"matches": [], "say": "I don't have a current vehicle to compare."}
+    return memory.recall(req.text, req.maps, None, req.currentId)
+
+
+@app.post("/api/memory/hints")
+def memory_hints(req: HintsRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    require_auth(x_niko_passcode)
+    return {"hints": memory.hints_for(req.functionId, req.map, req.maps)}
+
+
+@app.post("/api/memory/carryover")
+def memory_carryover(req: CarryRequest, x_niko_passcode: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    require_auth(x_niko_passcode)
+    doc, names = vehiclemap.carry_over(req.map, req.source)
+    return {"map": doc, "carried": names}
 
 
 @app.post("/api/map/resolve")

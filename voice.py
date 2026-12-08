@@ -106,11 +106,20 @@ def parse(text: str, screen: Dict[str, Any]) -> Dict[str, Any]:
             return {"type": "answer", "soc": screen["quick"]["soc"]}
         n = extract_number(t)
         if n is not None and 0 <= n <= 900:
-            volt_like = bool(re.search(r"\bvolts?\b", t))
             fields = [f["id"] for f in (screen.get("fields") or [{"id": "soc"}])]
-            if volt_like and ("volt" in fields or not screen.get("fields")):
-                return {"type": "answer", "volt": n}
-            return {"type": "answer", fields[0]: n}
+            multi = "volt" in t and bool(re.search(r"percent|%", t))
+            chunks = [c for c in re.split(r"\band\b|,|\bwith\b|\bplus\b", t) if c.strip()] if multi else [t]
+            found: Dict[str, float] = {}
+            for chunk in chunks:
+                num = extract_number(chunk)
+                if num is None or not 0 <= num <= 900:
+                    continue
+                if re.search(r"\bvolts?\b", chunk) and ("volt" in fields or not screen.get("fields")):
+                    found["volt"] = num
+                elif fields[0] not in found:
+                    found[fields[0]] = num
+            if found:
+                return {"type": "answer", **found}
         if _contains(t, REPEAT):
             return {"type": "repeat"}
         return {"type": "unknown"}

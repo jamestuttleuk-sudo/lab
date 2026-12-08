@@ -42,6 +42,13 @@ def _hex_tokens(text: str) -> List[int]:
 def parse(text: str) -> Optional[Dict[str, Any]]:
     t = " ".join(text.lower().split())
 
+    if re.search(r"\b(do the same|same sort of|same kind of|same thing|carry (?:it |that )?over|reuse|copy (?:it|that|the))\b", t):
+        return {"type": "carry_over", "text": text}
+    if re.search(r"\b(do you remember|remember when|last time|what did we do|have we (?:seen|done)|did we (?:ever )?(?:do|see|have)|"
+                 r"is this like|seen this before|something like (?:this|that)|similar to)\b", t):
+        return {"type": "recall", "text": text,
+                "related": bool(re.search(r"\b(is this like|seen this before|something like (?:this|that)|similar to (?:this|that))\b", t))}
+
     if re.search(r"\b(export|print|pdf|excel|spreadsheet|xlsx)\b", t):
         fmt = "xlsx" if re.search(r"\b(excel|spreadsheet|xlsx)\b", t) else "pdf"
         return {"type": "export", "format": fmt}

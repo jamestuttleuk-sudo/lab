@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import safety
+import coach
 from can_ai_brain import generate_dbc, isolate_battery_ids
 from detective import QUANTITIES, _make_ctx, build_locations, detect, detect_quantity, propose_table_fit
 
@@ -96,7 +97,8 @@ class SessionStore:
 # helpers
 # --------------------------------------------------------------------------
 
-def new_session(vehicle_name: str, baud_kbps: int, quantity: str = "soc") -> Dict[str, Any]:
+def new_session(vehicle_name: str, baud_kbps: int, quantity: str = "soc",
+                hints: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     if quantity not in QUANTITIES or quantity == "voltage":
         raise ValueError(f"Unsupported quantity '{quantity}'")
     return {
@@ -122,6 +124,8 @@ def new_session(vehicle_name: str, baud_kbps: int, quantity: str = "soc") -> Dic
         "lastDetect": None,
         "result": None,
         "interlock": safety.new_interlock(),
+        "hints": hints or [],
+        "recallNote": "",
     }
 
 
@@ -145,6 +149,19 @@ def _progress(stage: int, label: str) -> Dict[str, Any]:
     return {"stage": stage, "of": STAGES, "label": label}
 
 
+def _recall_note(s: Dict[str, Any], cap: Dict[str, Any]) -> str:
+    """Memory: say so when a signal found on an earlier vehicle shows up in this capture."""
+    seen = {str(k).lower() for k in cap}
+    best: Optional[Dict[str, Any]] = None
+    for h in s.get("hints") or []:
+        if str(h.get("key", "")).lower() in seen and (best is None or h.get("weight", 0) > best.get("weight", 0)):
+            best = h
+    if best is None:
+        return ""
+    return (f"This looks like {best.get('source', 'a vehicle we did before')}: "
+            f"{best['key']} is here too, as its {str(best.get('functionName', 'signal')).lower()}.")
+
+
 def _tested_sigs(s: Dict[str, Any], mode: str) -> set:
     return {f["sig"] for f in s["feedback"] if f.get("mode") == mode}
 
@@ -160,6 +177,10 @@ def _unit_text(unit: str) -> str:
 def screen_for(s: Dict[str, Any]) -> Dict[str, Any]:
     """Screen plus the sentence the phone should speak."""
     sc = _screen_for(s)
+    if "say" not in sc:
+        spoken = coach.say_for(s, sc)
+        if spoken:
+            sc["say"] = spoken
     if "say" not in sc:
         parts = [sc.get("note") or "", sc.get("title") or "", sc.get("body") or ""]
         if sc.get("kind") == "inject_test":
@@ -222,6 +243,8 @@ def _screen_for(s: Dict[str, Any]) -> Dict[str, Any]:
                            "quick": {"label": "Yes, 100%", "soc": 100}})
         else:
             screen.update({"title": guide["ask"], "body": guide["askBody"]})
+        if first and s.get("recallNote") and not s.get("note"):
+            screen["note"] = s["recallNote"]
         return screen
 
     if phase == "drive":
@@ -283,11 +306,11 @@ def _detect(s: Dict[str, Any]) -> Dict[str, Any]:
         soc = [{"map": r["map"], "target": r["value"], "tolerance": r["tol"]} for r in s["readings"]]
         volt = [{"map": r["map"], "target": r["aux"], "tolerance": r["auxTol"]}
                 for r in s["readings"] if r.get("aux") is not None]
-        res = detect(soc, volt, s["feedback"])
+        res = detect(soc, volt, s["feedback"], s.get("hints"))
         res["byMode"] = {"soc": res["socCandidates"], "voltage": res["voltageCandidates"]}
     else:
         snaps = [{"map": r["map"], "target": r["value"], "tolerance": r["tol"]} for r in s["readings"]]
-        res = detect_quantity(q, snaps, s["feedback"])
+        res = detect_quantity(q, snaps, s["feedback"], s.get("hints"))
         res["byMode"] = {q: res["candidates"]}
     s["lastDetect"] = {
         "top": {m: [{k: h[k] for k in ("sig", "key", "byteOffset", "probability")} for h in c[:3]]
@@ -323,7 +346,11 @@ def _finish(s: Dict[str, Any], save_vehicle: Optional[Callable[[Dict[str, Any]],
                       "scale": h["scale"], "offset": h["offset"], "probability": h["probability"],
                       "verified": bool(h.get("verified"))})
     soc, volt = signals.get("soc"), signals.get("voltage")
+    seen = set(s["batteryMap"]) | set(s["baseline"])
+    for r in s["readings"]:
+        seen |= set(r["map"])
     s["result"] = {"vehicleName": s["vehicleName"], "baudKbps": s["baudKbps"], "quantity": s["quantity"],
+                   "seenIds": sorted(seen)[:150],
                    "signals": signals, "soc": soc, "voltage": volt, "matrixRules": rules,
                    "dbc": generate_dbc(s["vehicleName"], s["baudKbps"], soc, volt) if s["quantity"] == "soc" else ""}
     s["phase"] = "done"
@@ -368,6 +395,14 @@ def _decide(s: Dict[str, Any], save_vehicle: Optional[Callable[[Dict[str, Any]],
 # events (what the phone reports)
 # --------------------------------------------------------------------------
 
+def _ack_value(s: Dict[str, Any], v: float, aux: Optional[float]) -> str:
+    unit = coach._unit(s["quantity"])
+    text = f"{v:g} {unit}, got it."
+    if aux is not None:
+        text = f"{v:g} {unit} and {aux:g} volts, got it."
+    return text
+
+
 def _num(v: Any, lo: float, hi: float) -> Optional[float]:
     try:
         f = float(v)
@@ -397,9 +432,11 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
     phase = s["phase"]
     q = s["quantity"]
     s["note"] = ""
+    s["turn"] = s.get("turn", 0) + 1
+    s["ack"] = ""
 
     if t == "restart":
-        fresh = new_session(s["vehicleName"], s["baudKbps"], q)
+        fresh = new_session(s["vehicleName"], s["baudKbps"], q, s.get("hints"))
         fresh["id"] = s["id"]
         s.clear()
         s.update(fresh)
@@ -428,6 +465,7 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
             keys = list(iso["batteryOnly"]) or list(iso["sharedChanged"]) or list(cap)
             s["isolatedKeys"] = keys
             s["batteryMap"] = _filter(cap, keys)
+            s["recallNote"] = _recall_note(s, cap)
             s["fullHint"] = _full_battery_hint(s["batteryMap"])
             s["phase"] = "ask1"
         return screen_for(s)
@@ -435,6 +473,7 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
     if phase == "cap1":
         if t == "capture" and ev.get("map"):
             s["batteryMap"] = ev["map"]
+            s["recallNote"] = _recall_note(s, ev["map"])
             s["phase"] = "ask1"
         return screen_for(s)
 
@@ -445,6 +484,7 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
                 s["note"] = "That number is out of range."
                 return screen_for(s)
             s["readings"].append(_reading(s, ev, v, s["batteryMap"]))
+            s["ack"] = _ack_value(s, v, s["readings"][-1].get("aux"))
             s["phase"] = "drive"
         return screen_for(s)
 
@@ -472,6 +512,7 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
                 s["note"] = f"Only {abs(v - last):g} change. It needs at least {need:g}."
                 return screen_for(s)
             s["readings"].append(_reading(s, ev, v, s["pendingMap"]))
+            s["ack"] = _ack_value(s, v, s["readings"][-1].get("aux"))
             s["pendingMap"] = {}
             _decide(s, save_vehicle)
         return screen_for(s)
@@ -499,6 +540,8 @@ def handle_event(s: Dict[str, Any], ev: Dict[str, Any],
                 s["confirmed"][mode] = {**hyp, "verified": False}
             elif result in ("match", "partial", "nomatch"):
                 s["feedback"].append({"sig": hyp["sig"], "mode": mode, "result": result})
+                s["ack"] = {"match": "That matches.", "partial": "Interesting, something changed, but not that.",
+                            "nomatch": "Okay, that wasn't it."}[result]
                 if result == "match":
                     s["confirmed"][mode] = {**hyp, "verified": True}
             else:
